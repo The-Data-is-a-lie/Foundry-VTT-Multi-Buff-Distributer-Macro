@@ -221,17 +221,27 @@ async function upsertRecipientBuffFromHost(sourceToken, targetActor, hostBuff, r
     if (linked) {
       adConsole(`[upsert] Updating linked buff "${hostBuff.name}" on ${targetActor.name}`);
       await linked.update(data);
-      adConsole(`[upsert] After update, link=${JSON.stringify(getLinkFlag(targetActor.items.get(linked.id)))}`);
-      // await logBuffGranted({ sourceToken, targetActor, buffName: hostBuff.name, rangeOrNull, mode: "refreshed" });
-      // await logAuraGranted({ sourceToken, targetActor, buffName: hostBuff.name, rangeOrNull });
+      // Explicitly set the link flag to ensure it persists through updates
+      await linked.setFlag(TA_SCOPE, "link", {
+        sourceTokenId: sourceToken.id,
+        sourceActorId: sourceToken.actor.id,
+        range: rangeOrNull
+      });
+      let freshLink = getLinkFlag(targetActor.items.get(linked.id));
+      adConsole(`[upsert-linked] After update+setFlag, link=${JSON.stringify(freshLink)}`);
       return;
     }
     if (sameName.length) {
       adConsole(`[upsert] Updating same-named buff "${hostBuff.name}" on ${targetActor.name}`);
       await sameName[0].update(data);
-      adConsole(`[upsert] After update, link=${JSON.stringify(getLinkFlag(targetActor.items.get(sameName[0].id)))}`);
-      // await logBuffGranted({ sourceToken, targetActor, buffName: hostBuff.name, rangeOrNull, mode: "refreshed" });
-      // await logAuraGranted({ sourceToken, targetActor, buffName: hostBuff.name, rangeOrNull });
+      // Explicitly set the link flag to ensure it persists through updates
+      await sameName[0].setFlag(TA_SCOPE, "link", {
+        sourceTokenId: sourceToken.id,
+        sourceActorId: sourceToken.actor.id,
+        range: rangeOrNull
+      });
+      let freshLink = getLinkFlag(targetActor.items.get(sameName[0].id));
+      adConsole(`[upsert-sameName] After update+setFlag, link=${JSON.stringify(freshLink)}`);
       return;
     }
     adConsole(`[upsert] Creating new buff "${hostBuff.name}" on ${targetActor.name}`);
@@ -376,26 +386,19 @@ let prev = game.pf1LinkedBuffs._auraDistributor;
 if (prev.updateToken) Hooks.off("updateToken", prev.updateToken);
 if (prev.createToken) Hooks.off("createToken", prev.createToken);
 
-let updateTokenHandler = async (doc, change) => {
-  let moved = Object.prototype.hasOwnProperty.call(change ?? {}, "x") ||
-                Object.prototype.hasOwnProperty.call(change ?? {}, "y");
-  if (!moved) return;
-  let token = doc.object;
-  if (!token) return;
-
-  // Prepare a per-move cache for distance calculations; cleared after processing
-  __distanceCache = new Map();
-  try {
-    // When a token moves, check if it's out of range for any buffs it has
-    await pruneLinkedOnToken(token);
-    // Also check if this token is a source and needs to update recipients
-    await refreshFromSource(token);
-    // And reconcile against all hosts (in case it came back into range)
-    await reconcileTokenAgainstAllHosts(token);
-  } finally {
-    __distanceCache = null;
-  }
-};
+let updateTokenHandler = async (doc, change) => { let moved = Object.prototype.hasOwnProperty.call(change ?? {}, "x") || Object.prototype.hasOwnProperty.call(change ?? {}, "y"); if (!moved) return; let token = doc.object; if (!token) return; 
+// Prepare a per-move cache for distance calculations; cleared after processing 
+__distanceCache = new Map(); 
+    try { 
+      // 1. Prune buffs that are no longer valid for THIS token 
+      await pruneLinkedOnToken(token); 
+      // 2. Reconcile this token entering ranges (cold add only) 
+      await reconcileTokenAgainstAllHosts(token); 
+      // 3. If THIS token is a source, update its recipients 
+      if (token.actor) { await refreshFromSource(token); } 
+    } 
+    finally { __distanceCache = null; } 
+  };
 
 let createTokenHandler = async (doc) => {
   let token = doc.object;
@@ -475,7 +478,7 @@ if (!gmExec._socketReady) {
     if (payload?.action === "reply") return handleReply(payload);
     return handleGMRequest(payload);
   });
-  gmExec._socketReady = true;
+  gmExec._socketReady = true; 
 }
 
 gmExec.request = async (action, data) => {
