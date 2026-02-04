@@ -1,6 +1,6 @@
 // ===================================================
 // MULT-BUFF PICKER v27 (FIXED FLAGS)
-// - Requires AURA DISTRIBUTOR v18
+// - Requires AURA DISTRIBUTOR V19
 // - Schedule is stored on host buffs:
 //     flags["true-aura-engine"].eligibleActors
 // - Save uses gmExec updateHostBuffEligible (which uses setFlag)
@@ -10,7 +10,7 @@
 let TA_SCOPE = "world";  // Use "world" scope to ensure compatibility with Foundry's flag system
 
 if (!game.pf1AuraEngineActiveV18 || !game.pf1LinkedBuffs?.gmExec?.request || !game.pf1LinkedBuffs?.aura?.scheduleChanged) {
-  ui.notifications.warn("AURA DISTRIBUTOR v18 is not running. Run AURA DISTRIBUTOR first.");
+  ui.notifications.warn("AURA DISTRIBUTOR V18 is not running. Run AURA DISTRIBUTOR first.");
   return;
 }
 
@@ -48,7 +48,6 @@ function metaLine(buff) {
   let range = getAuraRange(buff);
   console.log("range", range);
   let rangeText = range === null ? "no range" : (range === 0 ? "∞" : `${range} ft`);
-  console.log("rangeText", rangeText);
   let activeText = isHostActive(buff) ? "HOST ON" : "HOST OFF";
   let icon = range === null ? "" : "📡";
   return `${icon} ${activeText} • ${rangeText}`;
