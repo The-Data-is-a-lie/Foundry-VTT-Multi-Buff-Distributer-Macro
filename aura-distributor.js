@@ -1,6 +1,7 @@
 // =====================================================
 // AURA DISTRIBUTOR v18.5 — ADD/SUBTRACT ENGINE
 // =====================================================
+let pingDelay = 2000; // ms delay for pinging clients to update after a change
 
 let TA_SCOPE = "world"; // Matches your Picker script
 let SOCKET = "module.true-aura-engine";
@@ -9,8 +10,8 @@ function adConsole(...args) { console.log("AURA DISTRIBUTOR |", ...args); }
 
 // ---------- Parsing & Helpers ----------
 function getAuraRange(item) {
-    const text = (item.system?.description?.value || "").replace(/(<([^>]+)>)/gi, "");
-    const m = text.match(/Aura\s*Range\s*:\s*(\d+)/i);
+    let text = (item.system?.description?.value || "").replace(/(<([^>]+)>)/gi, "");
+    let m = text.match(/Aura\s*Range\s*:\s*(\d+)/i);
     return m ? Number(m[1]) : null;
 }
 
@@ -19,8 +20,8 @@ function isHostActive(item) {
 }
 
 function getTrueCenter(token) {
-    const doc = token.document ?? token;
-    const gridSize = canvas.grid.size;
+    let doc = token.document ?? token;
+    let gridSize = canvas.grid.size;
     return {
         x: doc.x + (doc.width * gridSize) / 2,
         y: doc.y + (doc.height * gridSize) / 2
@@ -28,23 +29,41 @@ function getTrueCenter(token) {
 }
 
 function rulerDistance(t1, t2) {
-    const p1 = getTrueCenter(t1);
-    const p2 = getTrueCenter(t2);
+    let p1 = getTrueCenter(t1);
+    let p2 = getTrueCenter(t2);
     return canvas.grid.measureDistance(p1, p2);
 }
 
+// ---------- Host Buff State Tracking ----------
+function trackHostBuffs(item, change, options, userId) {
+    // 1. Only care if it's a buff and the 'active' state changed
+    if (item.type !== "buff" || !hasProperty(change, "system.active")) return;
+
+    // 2. Check if this item is actually a "Host Buff" (has our flags)
+    const isHost = item.getFlag(TA_SCOPE, "eligibleActors");
+    if (!isHost) return;
+
+    const state = change.system.active ? "ACTIVATED" : "DEACTIVATED";
+    adConsole(`Host Buff '${item.name}' ${state} on ${item.parent.name}. Reconciling scene...`);
+
+    // 3. Trigger reconciliation for all tokens on the map
+    // We use the GM execution request you already built to keep it synced
+    game.pf1LinkedBuffs.aura.scheduleChanged();
+}
+
+
 // ---------- SUBTRACT LOGIC (Pruning) ----------
 async function pruneLinkedOnToken(targetToken) {
-    const actor = targetToken.actor;
+    let actor = targetToken.actor;
     if (!actor) return;
 
     // Only look at buffs that have our specific link flag
-    const linkedBuffs = actor.items.filter(i => i.getFlag(TA_SCOPE, "link"));
+    let linkedBuffs = actor.items.filter(i => i.getFlag(TA_SCOPE, "link"));
 
     for (let item of linkedBuffs) {
-        const link = item.getFlag(TA_SCOPE, "link");
-        const sourceToken = canvas.tokens.get(link.sourceTokenId);
-        const hostBuff = sourceToken?.actor?.items.find(i => i.name === item.name);
+        let link = item.getFlag(TA_SCOPE, "link");
+        let sourceToken = canvas.tokens.get(link.sourceTokenId);
+        let hostBuff = sourceToken?.actor?.items.find(i => i.name === item.name);
 
         let shouldRemove = false;
         let reason = "";
@@ -56,13 +75,14 @@ async function pruneLinkedOnToken(targetToken) {
             shouldRemove = true;
             reason = "host buff disabled";
         } else {
-            const eligible = hostBuff.getFlag(TA_SCOPE, "eligibleActors") || [];
+            let eligible = hostBuff.getFlag(TA_SCOPE, "eligibleActors") || [];
             if (!eligible.includes(actor.id)) {
                 shouldRemove = true;
                 reason = "unscheduled";
             } else {
-                const range = getAuraRange(hostBuff);
-                const dist = rulerDistance(sourceToken, targetToken);
+                let range = getAuraRange(hostBuff);
+                let dist = rulerDistance(sourceToken, targetToken);
+                console.log("dist", dist);
                 if (range !== null && range !== 0 && dist >= (range - 0.1)) {
                     shouldRemove = true;
                     reason = "out of range";
@@ -79,19 +99,19 @@ async function pruneLinkedOnToken(targetToken) {
 
 // ---------- ADD LOGIC (Ensuring) ----------
 async function ensureScheduledOnToken(sourceToken, targetToken, hostBuff) {
-    const targetActor = targetToken.actor;
+    let targetActor = targetToken.actor;
     if (!targetActor || !isHostActive(hostBuff)) return;
 
-    const eligible = hostBuff.getFlag(TA_SCOPE, "eligibleActors") || [];
+    let eligible = hostBuff.getFlag(TA_SCOPE, "eligibleActors") || [];
     if (!eligible.includes(targetActor.id)) return;
 
-    const range = getAuraRange(hostBuff);
+    let range = getAuraRange(hostBuff);
     if (range !== null && range !== 0) {
         if (rulerDistance(sourceToken, targetToken) >= (range - 0.1)) return;
     }
 
     // Check if they already have a linked version of this specific buff from this specific host
-    const alreadyHas = targetActor.items.some(i => 
+    let alreadyHas = targetActor.items.some(i => 
         i.name === hostBuff.name && 
         i.getFlag(TA_SCOPE, "link")?.sourceActorId === sourceToken.actor.id
     );
@@ -119,10 +139,10 @@ game.pf1LinkedBuffs = game.pf1LinkedBuffs || {};
 game.pf1LinkedBuffs.gmExec = {
     request: async (action, data) => {
         if (game.user.isGM) {
-            const a = game.actors.get(data.actorId || data.hostActorId);
+            let a = game.actors.get(data.actorId || data.hostActorId);
             if (action === "deleteItems" && a) await a.deleteEmbeddedDocuments("Item", data.ids);
             if (action === "updateHostBuffEligible") {
-                const buff = a?.items.get(data.buffId);
+                let buff = a?.items.get(data.buffId);
                 if (buff) await buff.setFlag(TA_SCOPE, "eligibleActors", data.eligibleIds);
             }
             if (action === "scheduleChanged") {
@@ -144,7 +164,7 @@ async function reconcileToken(token) {
     // 2. ADD second
     for (let source of canvas.tokens.placeables) {
         if (!source.actor) continue;
-        const hostBuffs = source.actor.items.filter(i => i.type === "buff" && isHostActive(i));
+        let hostBuffs = source.actor.items.filter(i => i.type === "buff" && isHostActive(i));
         for (let hb of hostBuffs) {
             await ensureScheduledOnToken(source, token, hb);
         }
@@ -152,24 +172,38 @@ async function reconcileToken(token) {
 }
 
 // ---------- Hooks ----------
-let updateTokenHandler = async (doc, change) => {
+let updateTokenHandler = async (doc, change, options, userId) => {
+    // Only trigger if coordinates changed
     if (!change.hasOwnProperty("x") && !change.hasOwnProperty("y")) return;
-    const movedToken = doc.object;
-    
-    // Check the token that moved
-    await reconcileToken(movedToken);
 
-    // If a host moved, update everyone else
-    const isHost = movedToken.actor?.items.some(i => i.getFlag(TA_SCOPE, "eligibleActors"));
-    if (isHost) {
-        for (let t of canvas.tokens.placeables) {
-            if (t.id !== movedToken.id) await reconcileToken(t);
+    // Use a small delay (setTimeout) to ensure the spatial map has updated 
+    // and animations have initialized or finished.
+    setTimeout(async () => {
+        let movedToken = doc.object;
+        if (!movedToken || !movedToken.actor) return;
+
+        adConsole(`Processing movement for ${movedToken.name}...`);
+
+        // 1. Check the token that moved
+        await reconcileToken(movedToken);
+
+        // 2. If a host moved, update everyone else relative to them
+        let isHost = movedToken.actor.items.some(i => i.getFlag(TA_SCOPE, "eligibleActors"));
+        if (isHost) {
+            for (let t of canvas.tokens.placeables) {
+                if (t.id !== movedToken.id) {
+                    await reconcileToken(t);
+                }
+            }
         }
-    }
+    }, pingDelay);
 };
 
 Hooks.off("updateToken", game.pf1LinkedBuffs._handler);
 Hooks.on("updateToken", updateTokenHandler);
+
+Hooks.on("updateItem", trackHostBuffs);
+
 game.pf1LinkedBuffs._handler = updateTokenHandler;
 
 // API Registration
