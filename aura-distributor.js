@@ -36,6 +36,9 @@ function rulerDistance(t1, t2) {
 
 // ---------- Host Buff State Tracking ----------
 function trackHostBuffs(item, change, options, userId) {
+    // Ensure it only works for one player to avoid duplicate processing (since all clients see item updates)
+    if (userId !== game.user.id) return;
+
     // 1. Only care if it's a buff and the 'active' state changed
     if (item.type !== "buff" || !hasProperty(change, "system.active")) return;
 
@@ -91,7 +94,11 @@ async function pruneLinkedOnToken(targetToken) {
         }
 
         if (shouldRemove) {
-            adConsole(`SUBTRACTING: ${item.name} from ${actor.name} (${reason})`);
+            adConsole(`SUBTRACTING: ${item.name} from ${actor.name}`);
+            // NOTIFY GM OF REMOVAL
+            await game.pf1LinkedBuffs.gmExec.request("notifyGM", { 
+                message: `🔴 <b>${item.name}</b> removed from <b>${actor.name}</b> (${reason})` 
+            });
             await game.pf1LinkedBuffs.gmExec.request("deleteItems", { actorId: actor.id, ids: [item.id] });
         }
     }
@@ -117,20 +124,18 @@ async function ensureScheduledOnToken(sourceToken, targetToken, hostBuff) {
     );
 
     if (!alreadyHas) {
-        adConsole(`ADDING: ${hostBuff.name} to ${targetActor.name}`);
-        let data = hostBuff.toObject();
-        delete data._id;
-        data.system.active = true;
-        data.flags = {
-            [TA_SCOPE]: {
-                link: {
-                    sourceTokenId: sourceToken.id,
-                    sourceActorId: sourceToken.actor.id,
-                    range: range
-                }
-            }
-        };
-        await targetActor.createEmbeddedDocuments("Item", [data]);
+            adConsole(`ADDING: ${hostBuff.name} to ${targetActor.name}`);
+            
+            // NOTIFY GM OF ADDITION
+            await game.pf1LinkedBuffs.gmExec.request("notifyGM", { 
+                message: `🟢 <b>${hostBuff.name}</b> added to <b>${targetActor.name}</b>` 
+            });
+
+            let data = hostBuff.toObject();
+            delete data._id;
+            data.system.active = true;
+            data.flags = { [TA_SCOPE]: { link: { sourceTokenId: sourceToken.id, sourceActorId: sourceToken.actor.id, range: range } } };
+            await targetActor.createEmbeddedDocuments("Item", [data]);
     }
 }
 
@@ -139,6 +144,18 @@ game.pf1LinkedBuffs = game.pf1LinkedBuffs || {};
 game.pf1LinkedBuffs.gmExec = {
     request: async (action, data) => {
         if (game.user.isGM) {
+            // NEW ACTION: NOTIFY GM
+            if (action === "notifyGM") {
+                // UI Notification (Top Right)
+                ui.notifications.info(data.message);
+                
+                // Optional: Silent Chat Message (Whispered to GM so players don't see the spam)
+                ChatMessage.create({
+                    content: data.message,
+                    whisper: ChatMessage.getWhisperRecipients("GM"),
+                    speaker: { alias: "Aura Engine" }
+                });
+            }
             let a = game.actors.get(data.actorId || data.hostActorId);
             if (action === "deleteItems" && a) await a.deleteEmbeddedDocuments("Item", data.ids);
             if (action === "updateHostBuffEligible") {
