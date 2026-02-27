@@ -130,7 +130,7 @@ async function saveSchedulesVerified() {
   }
   removedPairs.length = 0;
 
-  let res2 = await game.pf1LinkedBuffs.gmExec.request("scheduleChanged", { hostTokenId: hostToken.id });
+  let res2 = await game.pf1LinkedBuffs.aura.scheduleChanged({ hostTokenId: hostToken.id });
   if (!res2?.ok) ui.notifications.error(`Apply failed: ${res2?.error ?? "unknown error"}`);
 }
 

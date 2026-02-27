@@ -4,7 +4,12 @@
 let pingDelay = 2000; // ms delay for pinging clients to update after a change
 
 let TA_SCOPE = "world"; // Matches your Picker script
-let SOCKET = "module.true-aura-engine";
+// IMPORTANT:
+// Socket messages are only relayed by Foundry on active system/module channels.
+// Using a non-existent module channel will emit locally but not reach other clients.
+// Route through the active system channel and namespace our payload.
+let SOCKET = `system.${game.system.id}`;
+let SOCKET_NS = "pf1LinkedBuffsAura";
 
 function adConsole(...args) { console.log("AURA DISTRIBUTOR |", ...args); }
 
@@ -178,21 +183,20 @@ async function ensureScheduledOnToken(sourceToken, targetToken, hostBuff) {
 game.pf1LinkedBuffs = game.pf1LinkedBuffs || {};
 game.pf1LinkedBuffs.gmExec = {
     request: async (action, data) => {
-        // Always TRY to perform the action locally first.
-        // Foundry's own permission system will decide whether this user
-        // is allowed to modify the relevant actors/items.
+        const payload = data || {};
+        const gmOnline = game.users.some(u => u.isGM && u.active);
+
+        // For most actions, we:
+        // 1) Try locally (within this user's permissions)
+        // 2) If a GM is online and we're not GM, ALSO ping the GM
         try {
-            await handleGmAuraAction(action, data || {});
+            await handleGmAuraAction(action, payload);
         } catch (e) {
             adConsole("Local gmExec action failed (likely permission issue):", e);
         }
 
-        // If there's an active GM online, ALSO emit over the socket so that
-        // a GM client can perform the action with full permissions in
-        // multi-user games.
-        const gmOnline = game.users.some(u => u.isGM && u.active);
         if (!game.user.isGM && gmOnline) {
-            game.socket.emit(SOCKET, { action, data });
+            game.socket.emit(SOCKET, { [SOCKET_NS]: { action, data: payload, fromUserId: game.user.id } });
         }
         return { ok: true };
     }
@@ -208,9 +212,14 @@ if (game.user.isGM) {
         // ignore if not previously registered
     }
 
+    adConsole("Registering GM socket handler on", SOCKET, "namespace", SOCKET_NS);
+
     game.pf1LinkedBuffs._socketHandler = async (payload) => {
-        const { action, data } = payload || {};
-        if (!action) return;
+        const msg = payload?.[SOCKET_NS];
+        if (!msg?.action) return;
+        const { action, data, fromUserId } = msg;
+        const fromName = game.users.get(fromUserId)?.name ?? fromUserId ?? "unknown";
+        adConsole("GM socket received action:", action, "from", fromName, data);
         await handleGmAuraAction(action, data || {});
     };
 
@@ -235,6 +244,9 @@ async function reconcileToken(token) {
 
 // ---------- Hooks ----------
 let updateTokenHandler = async (doc, change, options, userId) => {
+    // Only the GM should drive reconciliation on movement to avoid permission errors
+    if (!game.user.isGM) return;
+
     // Only trigger if coordinates changed
     if (!change.hasOwnProperty("x") && !change.hasOwnProperty("y")) return;
 
@@ -272,7 +284,19 @@ game.pf1LinkedBuffs._handler = updateTokenHandler;
 game.pf1LinkedBuffs.aura = {
     getAuraRange: getAuraRange,
     isItemActive: isHostActive,
-    scheduleChanged: async () => { await game.pf1LinkedBuffs.gmExec.request("scheduleChanged", {}); }
+    scheduleChanged: async (data = {}) => {
+        // Always route scheduleChanged through a GM when possible so that
+        // add/remove buff reconciliation runs with full permissions.
+        if (game.user.isGM) {
+            adConsole("scheduleChanged invoked on GM client.", data);
+            await handleGmAuraAction("scheduleChanged", data);
+            return { ok: true };
+        } else {
+            adConsole("scheduleChanged invoked on non-GM; emitting to GM via socket.", data);
+            game.socket.emit(SOCKET, { [SOCKET_NS]: { action: "scheduleChanged", data, fromUserId: game.user.id } });
+            return { ok: true };
+        }
+    }
 };
 
 game.pf1AuraEngineActiveV18 = true; 
