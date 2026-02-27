@@ -8,6 +8,41 @@ let SOCKET = "module.true-aura-engine";
 
 function adConsole(...args) { console.log("AURA DISTRIBUTOR |", ...args); }
 
+// Centralized GM-side action handler so both local-GM calls and socket messages reuse the same logic
+async function handleGmAuraAction(action, data) {
+    // NEW ACTION: NOTIFY GM
+    if (action === "notifyGM") {
+        ui.notifications.info(data.message);
+
+        await ChatMessage.create({
+            content: data.message,
+            whisper: ChatMessage.getWhisperRecipients("GM"),
+            speaker: { alias: "Aura Engine" }
+        });
+        return;
+    }
+
+    const a = game.actors.get(data.actorId || data.hostActorId);
+    if (!a && action !== "scheduleChanged") return;
+
+    if (action === "deleteItems" && a) {
+        await a.deleteEmbeddedDocuments("Item", data.ids);
+    }
+
+    if (action === "updateHostBuffEligible" && a) {
+        const buff = a.items.get(data.buffId);
+        if (buff) {
+            await buff.setFlag(TA_SCOPE, "eligibleActors", data.eligibleIds);
+        }
+    }
+
+    if (action === "scheduleChanged") {
+        for (let t of canvas.tokens.placeables) {
+            await reconcileToken(t);
+        }
+    }
+}
+
 // ---------- Parsing & Helpers ----------
 function getAuraRange(item) {
     let text = (item.system?.description?.value || "").replace(/(<([^>]+)>)/gi, "");
@@ -143,34 +178,44 @@ async function ensureScheduledOnToken(sourceToken, targetToken, hostBuff) {
 game.pf1LinkedBuffs = game.pf1LinkedBuffs || {};
 game.pf1LinkedBuffs.gmExec = {
     request: async (action, data) => {
-        if (game.user.isGM) {
-            // NEW ACTION: NOTIFY GM
-            if (action === "notifyGM") {
-                // UI Notification (Top Right)
-                ui.notifications.info(data.message);
-                
-                // Optional: Silent Chat Message (Whispered to GM so players don't see the spam)
-                ChatMessage.create({
-                    content: data.message,
-                    whisper: ChatMessage.getWhisperRecipients("GM"),
-                    speaker: { alias: "Aura Engine" }
-                });
-            }
-            let a = game.actors.get(data.actorId || data.hostActorId);
-            if (action === "deleteItems" && a) await a.deleteEmbeddedDocuments("Item", data.ids);
-            if (action === "updateHostBuffEligible") {
-                let buff = a?.items.get(data.buffId);
-                if (buff) await buff.setFlag(TA_SCOPE, "eligibleActors", data.eligibleIds);
-            }
-            if (action === "scheduleChanged") {
-                for (let t of canvas.tokens.placeables) await reconcileToken(t);
-            }
-            return { ok: true };
+        // Always TRY to perform the action locally first.
+        // Foundry's own permission system will decide whether this user
+        // is allowed to modify the relevant actors/items.
+        try {
+            await handleGmAuraAction(action, data || {});
+        } catch (e) {
+            adConsole("Local gmExec action failed (likely permission issue):", e);
         }
-        game.socket.emit(SOCKET, { action, data });
+
+        // If there's an active GM online, ALSO emit over the socket so that
+        // a GM client can perform the action with full permissions in
+        // multi-user games.
+        const gmOnline = game.users.some(u => u.isGM && u.active);
+        if (!game.user.isGM && gmOnline) {
+            game.socket.emit(SOCKET, { action, data });
+        }
         return { ok: true };
     }
 };
+
+// Ensure that when players emit socket messages, a GM client actually performs the GM-side work
+if (game.user.isGM) {
+    try {
+        if (game.pf1LinkedBuffs._socketHandler) {
+            game.socket.off(SOCKET, game.pf1LinkedBuffs._socketHandler);
+        }
+    } catch (e) {
+        // ignore if not previously registered
+    }
+
+    game.pf1LinkedBuffs._socketHandler = async (payload) => {
+        const { action, data } = payload || {};
+        if (!action) return;
+        await handleGmAuraAction(action, data || {});
+    };
+
+    game.socket.on(SOCKET, game.pf1LinkedBuffs._socketHandler);
+}
 
 async function reconcileToken(token) {
     if (!token.actor) return;

@@ -104,15 +104,19 @@ async function saveSchedulesVerified() {
       continue;
     }
 
-    // readback via getFlag (correct)
-    let freshActor = game.actors.get(hostActor.id);
-    let freshBuff = freshActor?.items?.get(b.id);
-    let readBack = Array.isArray(await freshBuff?.getFlag(TA_SCOPE, "eligibleActors"))
-      ? await freshBuff.getFlag(TA_SCOPE, "eligibleActors")
-      : [];
+    // For GMs, we can synchronously verify persistence via getFlag.
+    // For players, the actual flag write happens asynchronously on a GM client
+    // via socket, so an immediate readback on the player will often see stale data.
+    if (game.user.isGM) {
+      let freshActor = game.actors.get(hostActor.id);
+      let freshBuff = freshActor?.items?.get(b.id);
+      let readBack = Array.isArray(await freshBuff?.getFlag(TA_SCOPE, "eligibleActors"))
+        ? await freshBuff.getFlag(TA_SCOPE, "eligibleActors")
+        : [];
 
-    if (!arraysEqualAsSet(readBack, eligibleIds)) {
-      ui.notifications.error(`Schedule did NOT persist on "${b.name}". Saved=${eligibleIds.length}, ReadBack=${readBack.length}.`);
+      if (!arraysEqualAsSet(readBack, eligibleIds)) {
+        ui.notifications.error(`Schedule did NOT persist on "${b.name}". Saved=${eligibleIds.length}, ReadBack=${readBack.length}.`);
+      }
     }
   }
 
