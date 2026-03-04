@@ -76,12 +76,42 @@ function rulerDistance(t1, t2) {
 
 
 // ---------- Other only buff logic ----------
+function hasOnlyOthersFlag(item) {
+    const name = item.name || "";
+    const desc = item.system?.description?.value || "";
+    const text = (name + " " + desc).replace(/(<([^>]+)>)/gi, "").toLowerCase();
+    return text.includes("onlyothers");
+}
+
+// ---------- Other only buff logic ----------
+function onlyOthersBuffLogic(item, ownerActor) {
+    // If the buff is marked as "only others" (has our specific flag) and the owner actor is the same as the target actor, return false to prevent application.
+    if (!item.getFlag(TA_SCOPE, "onlyOthers")) return true;
+    if (!ownerActor) return true; // If we can't determine ownership, default to allowing
+    return false; // Prevent application if it's an "only others" buff on its own owner
+}
+
+// Create or remove a counter buff on the host actor when a host buff marked
+// 'onlyOthers' is activated/deactivated. The counter buff negates numeric
+// changes so the host doesn't receive the effect while others do.
+function ensureHostCounterForOnlyOthers(hostBuff) {
+    let hostActor = hostBuff.parent;
+    if (!hostActor) return;
+
+    // Only operate for buffs that explicitly contain the marker
+    if (!hasOnlyOthersFlag(hostBuff)) return;
+
+    let counterName = `${hostBuff.name} (Host Counter)`;
+    console.log("counterName", counterName);
+
+
+}
 
 // ---------- Turn Stat buffs -> numeric (for others) ----------
+function convertStatBuffsData(item, ownerActor) {
 // Convert any 'stat' style change values into concrete numeric values
 // using the provided owner actor as the source of truth. Returns a
 // duplicate data object suitable for creating/copying to another actor.
-function convertStatBuffsData(item, ownerActor) {
     if (item.type !== "buff") return item.toObject();
     // Work on a duplicate of the item's data so we don't mutate the original
     let data = duplicate(item.toObject());
@@ -137,6 +167,8 @@ function convertStatBuffsData(item, ownerActor) {
 
 // ---------- Host Buff State Tracking ----------
 function trackHostBuffs(item, change, options, userId) {
+    // When you turn on/off buffs on the character sheet
+    
     // Ensure it only works for one player to avoid duplicate processing (since all clients see item updates)
     if (userId !== game.user.id) return;
 
@@ -149,6 +181,10 @@ function trackHostBuffs(item, change, options, userId) {
 
     const state = change.system.active ? "ACTIVATED" : "DEACTIVATED";
     adConsole(`Host Buff '${item.name}' ${state} on ${item.parent.name}. Reconciling scene...`);
+
+    // If we want to affect when character moves:
+    // console.log("gate 2")
+    // ensureHostCounterForOnlyOthers(item);
 
     // 3. Trigger reconciliation for all tokens on the map
     // We use the GM execution request you already built to keep it synced
