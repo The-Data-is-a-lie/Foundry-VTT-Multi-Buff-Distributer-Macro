@@ -74,6 +74,67 @@ function rulerDistance(t1, t2) {
     return canvas.grid.measureDistance(p1, p2);
 }
 
+
+// ---------- Other only buff logic ----------
+
+// ---------- Turn Stat buffs -> numeric (for others) ----------
+// Convert any 'stat' style change values into concrete numeric values
+// using the provided owner actor as the source of truth. Returns a
+// duplicate data object suitable for creating/copying to another actor.
+function convertStatBuffsData(item, ownerActor) {
+    if (item.type !== "buff") return item.toObject();
+    // Work on a duplicate of the item's data so we don't mutate the original
+    let data = duplicate(item.toObject());
+    let changes = data.system?.changes || [];
+
+    for (let c = 0; c < changes.length; c++) {
+        let change = changes[c];
+
+        // If there's a formula that references actor fields with @, try to
+        // resolve those paths to concrete numbers and evaluate the expression.
+        if (!change.formula || typeof change.formula !== 'string') continue;
+        if (!change.formula.includes('@')) continue;
+
+        let pathRegex = /@([\w.]+)/g;
+        let unresolved = false;
+        let replaced = change.formula.replace(pathRegex, (match, path) => {
+            let parts = path.split('.');
+            let cur = ownerActor?.system;
+            for (let p of parts) {
+                if (cur === undefined || cur === null) { unresolved = true; break; }
+                cur = cur[p];
+            }
+            if (unresolved || cur === undefined || cur === null) {
+                unresolved = true;
+                return match; // leave token as-is so we can detect unresolved
+            }
+            return String(cur);
+        });
+
+        if (unresolved) continue;
+
+        let expr = replaced.trim();
+        // Only allow a safe character set (numbers, arithmetic, parentheses and whitespace)
+        if (!/^[0-9+\-*/().\s]+$/.test(expr)) continue;
+
+        try {
+            // eslint-disable-next-line no-new-func
+            let val = Function(`"use strict"; return (${expr});`)();
+            if (typeof val === 'number' && isFinite(val)) {
+                // Replace the formula with the concrete numeric result
+                change.formula = String(val);
+            }
+        } catch (e) {
+            // If evaluation fails, leave the formula alone
+            console.warn("Failed to evaluate resolved formula:", expr, e);
+        }
+    }
+    console.log("Converting stat buffs for", item.name, "with changes", changes);
+
+    return data;
+}
+
+
 // ---------- Host Buff State Tracking ----------
 function trackHostBuffs(item, change, options, userId) {
     // Ensure it only works for one player to avoid duplicate processing (since all clients see item updates)
@@ -171,7 +232,8 @@ async function ensureScheduledOnToken(sourceToken, targetToken, hostBuff) {
                 message: `🟢 <b>${hostBuff.name}</b> added to <b>${targetActor.name}</b>` 
             });
 
-            let data = hostBuff.toObject();
+            let data = convertStatBuffsData(hostBuff, sourceToken.actor);
+            console.log("data to copy zzzzzz", data);
             delete data._id;
             data.system.active = true;
             data.flags = { [TA_SCOPE]: { link: { sourceTokenId: sourceToken.id, sourceActorId: sourceToken.actor.id, range: range } } };
