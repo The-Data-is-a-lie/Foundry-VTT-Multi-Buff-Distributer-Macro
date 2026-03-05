@@ -120,21 +120,33 @@ async function ensureHostCounterForOnlyOthers(hostBuff) {
         // Duplicate and resolve numeric values from the host buff
         let resolved = convertStatBuffsData(hostBuff, hostActor);
 
-        // Negate numeric changes and ensure '-' prefix for strings
+        // Negate numeric changes and wrap values/formulas as '-(...)'
         let changes = resolved.system?.changes || [];
         for (let ch of changes) {
+            // Helper to wrap a value/formula into -( ... ) unless already wrapped
+            let wrapNeg = (val) => {
+                if (typeof val !== 'string') val = String(val);
+                let trimmed = val.trim();
+                if (/^\-\(.+\)$/.test(trimmed)) return trimmed; // already -(...)
+                return `-(${trimmed})`;
+            };
+
             if (ch.hasOwnProperty('value')) {
                 let n = Number(ch.value);
-                if (!isNaN(n)) ch.value = String(-Math.abs(n));
-                else if (typeof ch.value === 'string') {
-                    if (!ch.value.startsWith('-')) ch.value = '-' + ch.value;
+                if (!isNaN(n)) {
+                    // Keep sign inversion but wrap: e.g. -(2) or -(-2)
+                    ch.value = `-(${String(n)})`;
+                } else if (typeof ch.value === 'string') {
+                    ch.value = wrapNeg(ch.value);
                 }
             }
+
             if (ch.hasOwnProperty('formula')) {
                 let f = Number(ch.formula);
-                if (!isNaN(f)) ch.formula = String(-Math.abs(f));
-                else if (typeof ch.formula === 'string') {
-                    if (!ch.formula.startsWith('-')) ch.formula = '-' + ch.formula;
+                if (!isNaN(f)) {
+                    ch.formula = `-(${String(f)})`;
+                } else if (typeof ch.formula === 'string') {
+                    ch.formula = wrapNeg(ch.formula);
                 }
             }
         }
