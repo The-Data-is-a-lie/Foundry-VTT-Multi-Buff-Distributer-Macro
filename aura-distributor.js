@@ -41,6 +41,11 @@ async function handleGmAuraAction(action, data) {
         }
     }
 
+        if (action === "ensureHostCounter" && a) {
+            const buff = a.items.get(data.buffId);
+            if (buff) await ensureHostCounterForOnlyOthers(buff);
+        }
+
     if (action === "scheduleChanged") {
         for (let t of canvas.tokens.placeables) {
             await reconcileToken(t);
@@ -94,17 +99,84 @@ function onlyOthersBuffLogic(item, ownerActor) {
 // Create or remove a counter buff on the host actor when a host buff marked
 // 'onlyOthers' is activated/deactivated. The counter buff negates numeric
 // changes so the host doesn't receive the effect while others do.
-function ensureHostCounterForOnlyOthers(hostBuff) {
+async function ensureHostCounterForOnlyOthers(hostBuff) {
+    // creates 2 counter buffs everytime we activate/deactivate the onlyOthers buff
+    // Also creates counter buffs on targets (not just hosts)
     let hostActor = hostBuff.parent;
     if (!hostActor) return;
 
     // Only operate for buffs that explicitly contain the marker
     if (!hasOnlyOthersFlag(hostBuff)) return;
 
-    let counterName = `${hostBuff.name} (Host Counter)`;
-    console.log("counterName", counterName);
+    // Ensure we don't append multiple counter suffixes if the name already contains one
+    let baseName = String(hostBuff.name || "").replace(/\s*\(Host Counter\)\s*$/i, '');
+    let counterName = `${baseName} (Host Counter)`;
+    adConsole(`ensureHostCounterForOnlyOthers: ${counterName} for ${hostActor.name}`);
 
+    // Consider an existing counter if it has the explicit flag, or if a same-named item already exists
+    let existing = hostActor.items.find(i => (i.getFlag(TA_SCOPE, 'counterOf') === hostBuff.id) || i.name === counterName);
 
+    if (isHostActive(hostBuff)) {
+        // Duplicate and resolve numeric values from the host buff
+        let resolved = convertStatBuffsData(hostBuff, hostActor);
+
+        // Negate numeric changes and ensure '-' prefix for strings
+        let changes = resolved.system?.changes || [];
+        for (let ch of changes) {
+            if (ch.hasOwnProperty('value')) {
+                let n = Number(ch.value);
+                if (!isNaN(n)) ch.value = String(-Math.abs(n));
+                else if (typeof ch.value === 'string') {
+                    if (!ch.value.startsWith('-')) ch.value = '-' + ch.value;
+                }
+            }
+            if (ch.hasOwnProperty('formula')) {
+                let f = Number(ch.formula);
+                if (!isNaN(f)) ch.formula = String(-Math.abs(f));
+                else if (typeof ch.formula === 'string') {
+                    if (!ch.formula.startsWith('-')) ch.formula = '-' + ch.formula;
+                }
+            }
+        }
+
+        let counterData = duplicate(resolved);
+        delete counterData._id;
+        counterData.name = counterName;
+        counterData.system = counterData.system || {};
+        counterData.system.active = true;
+        counterData.flags = counterData.flags || {};
+        counterData.flags[TA_SCOPE] = Object.assign(counterData.flags[TA_SCOPE] || {}, { counterOf: hostBuff.id });
+        // Place in the same sort position as the original buff when possible
+        if (typeof hostBuff.sort !== 'undefined') counterData.sort = hostBuff.sort;
+
+        if (existing) {
+            adConsole(`Ensuring counter exists: updating ${counterName} on ${hostActor.name}`);
+            if (game.user.isGM) {
+                await hostActor.deleteEmbeddedDocuments("Item", [existing.id]);
+                await hostActor.createEmbeddedDocuments("Item", [counterData]);
+            } else {
+                await game.pf1LinkedBuffs.gmExec.request("deleteItems", { actorId: hostActor.id, ids: [existing.id] });
+                await game.pf1LinkedBuffs.gmExec.request("createItems", { actorId: hostActor.id, items: [counterData] });
+            }
+        } else {
+            adConsole(`Creating counter ${counterName} on ${hostActor.name}`);
+            if (game.user.isGM) {
+                await hostActor.createEmbeddedDocuments("Item", [counterData]);
+            } else {
+                await game.pf1LinkedBuffs.gmExec.request("createItems", { actorId: hostActor.id, items: [counterData] });
+            }
+        }
+    } else {
+        // Remove existing counter when host buff deactivates
+        if (existing) {
+            adConsole(`Removing counter ${counterName} from ${hostActor.name}`);
+            if (game.user.isGM) {
+                await hostActor.deleteEmbeddedDocuments("Item", [existing.id]);
+            } else {
+                await game.pf1LinkedBuffs.gmExec.request("deleteItems", { actorId: hostActor.id, ids: [existing.id] });
+            }
+        }
+    }
 }
 
 // ---------- Turn Stat buffs -> numeric (for others) ----------
@@ -166,7 +238,7 @@ function convertStatBuffsData(item, ownerActor) {
 
 
 // ---------- Host Buff State Tracking ----------
-function trackHostBuffs(item, change, options, userId) {
+async function trackHostBuffs(item, change, options, userId) {
     // When you turn on/off buffs on the character sheet
     
     // Ensure it only works for one player to avoid duplicate processing (since all clients see item updates)
@@ -182,9 +254,13 @@ function trackHostBuffs(item, change, options, userId) {
     const state = change.system.active ? "ACTIVATED" : "DEACTIVATED";
     adConsole(`Host Buff '${item.name}' ${state} on ${item.parent.name}. Reconciling scene...`);
 
-    // If we want to affect when character moves:
-    // console.log("gate 2")
-    // ensureHostCounterForOnlyOthers(item);
+    // Ensure host counter exists/removed on the GM. If we're not GM, ask GM to do it.
+    try {
+        if (game.user.isGM) await ensureHostCounterForOnlyOthers(item);
+        else await game.pf1LinkedBuffs.gmExec.request("ensureHostCounter", { hostActorId: item.parent.id, buffId: item.id });
+    } catch (e) {
+        adConsole('Error ensuring host counter for onlyOthers:', e);
+    }
 
     // 3. Trigger reconciliation for all tokens on the map
     // We use the GM execution request you already built to keep it synced
@@ -267,6 +343,8 @@ async function ensureScheduledOnToken(sourceToken, targetToken, hostBuff) {
             await game.pf1LinkedBuffs.gmExec.request("notifyGM", { 
                 message: `🟢 <b>${hostBuff.name}</b> added to <b>${targetActor.name}</b>` 
             });
+
+                    // Counters are handled when the host's buff toggles (in trackHostBuffs)
 
             let data = convertStatBuffsData(hostBuff, sourceToken.actor);
             console.log("data to copy zzzzzz", data);
