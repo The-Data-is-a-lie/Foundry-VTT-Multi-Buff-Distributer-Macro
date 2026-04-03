@@ -318,14 +318,15 @@ async function pruneLinkedOnToken(targetToken) {
             }
         }
 
-        if (shouldRemove) {
-            adConsole(`SUBTRACTING: ${item.name} from ${actor.name}`);
-            // NOTIFY GM OF REMOVAL
-            await game.pf1LinkedBuffs.gmExec.request("notifyGM", { 
-                message: `🔴 <b>${item.name}</b> removed from <b>${actor.name}</b> (${reason})` 
-            });
-            await game.pf1LinkedBuffs.gmExec.request("deleteItems", { actorId: actor.id, ids: [item.id] });
-        }
+        // // Don't use this notification method (it's annoying and appears in the top right log instead of chat)
+        // if (shouldRemove) {
+        //     adConsole(`SUBTRACTING: ${item.name} from ${actor.name}`);
+        //     // NOTIFY GM OF REMOVAL
+        //     await game.pf1LinkedBuffs.gmExec.request("notifyGM", { 
+        //         message: `🔴 <b>${item.name}</b> removed from <b>${actor.name}</b> (${reason})` 
+        //     });
+        //     await game.pf1LinkedBuffs.gmExec.request("deleteItems", { actorId: actor.id, ids: [item.id] });
+        // }
     }
 }
 
@@ -342,29 +343,29 @@ async function ensureScheduledOnToken(sourceToken, targetToken, hostBuff) {
         if (rulerDistance(sourceToken, targetToken) >= (range - 0.1)) return;
     }
 
-    // Check if they already have a linked version of this specific buff from this specific host
-    let alreadyHas = targetActor.items.some(i => 
-        i.name === hostBuff.name && 
-        i.getFlag(TA_SCOPE, "link")?.sourceActorId === sourceToken.actor.id
-    );
-
-    if (!alreadyHas) {
-            adConsole(`ADDING: ${hostBuff.name} to ${targetActor.name}`);
-            
-            // NOTIFY GM OF ADDITION
-            await game.pf1LinkedBuffs.gmExec.request("notifyGM", { 
-                message: `🟢 <b>${hostBuff.name}</b> added to <b>${targetActor.name}</b>` 
-            });
-
-                    // Counters are handled when the host's buff toggles (in trackHostBuffs)
-
-            let data = convertStatBuffsData(hostBuff, sourceToken.actor);
-            console.log("data to copy zzzzzz", data);
-            delete data._id;
-            data.system.active = true;
-            data.flags = { [TA_SCOPE]: { link: { sourceTokenId: sourceToken.id, sourceActorId: sourceToken.actor.id, range: range } } };
-            await targetActor.createEmbeddedDocuments("Item", [data]);
+    // Check if the target already has a buff with the same name.
+    let alreadyHas = targetActor.items.some(i => i.name === hostBuff.name);
+    if (alreadyHas) {
+        adConsole(`Skipping add: ${hostBuff.name} already exists on ${targetActor.name}`);
+        return;
     }
+
+    adConsole(`ADDING: ${hostBuff.name} to ${targetActor.name}`);
+
+    // // Don't use this notification method (it's annoying and appears in the top right log instead of chat)
+    // // NOTIFY GM OF ADDITION
+    // await game.pf1LinkedBuffs.gmExec.request("notifyGM", { 
+    //     message: `🟢 <b>${hostBuff.name}</b> added to <b>${targetActor.name}</b>` 
+    // });
+
+    // Counters are handled when the host's buff toggles (in trackHostBuffs)
+
+    let data = convertStatBuffsData(hostBuff, sourceToken.actor);
+    console.log("data to copy zzzzzz", data);
+    delete data._id;
+    data.system.active = true;
+    data.flags = { [TA_SCOPE]: { link: { sourceTokenId: sourceToken.id, sourceActorId: sourceToken.actor.id, range: range } } };
+    await targetActor.createEmbeddedDocuments("Item", [data]);
 }
 
 // ---------- Infrastructure & GM Execution ----------

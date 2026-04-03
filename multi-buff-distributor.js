@@ -24,6 +24,24 @@ let hostActor = hostToken.actor;
 
 let TAG_RE = /\([A-Z]+\)/;
 
+function normalizeNameForMatch(name) {
+  return String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function buffNameMatchesTokenName(buffName, tokenName) {
+  let cleanBuffName = String(buffName || "").replace(/\s*\([^)]*\)\s*$/i, "").toLowerCase();
+  let normalizedToken = normalizeNameForMatch(tokenName);
+  let normalizedBuff = normalizeNameForMatch(cleanBuffName);
+  if (!normalizedBuff || !normalizedToken) return false;
+
+  // Exclude buffs with "counter" in the name (case-insensitive)
+  if (cleanBuffName.includes("counter")) return false;
+
+  if (normalizedToken.includes(normalizedBuff)) return true;
+  let words = cleanBuffName.split(/[^a-z0-9]+/).filter(w => w.length >= 3);
+  return words.some(word => normalizedToken.includes(word));
+}
+
 function getAuraRange(buff) { return game.pf1LinkedBuffs.aura.getAuraRange(buff); }
 function isHostActive(buff) { return game.pf1LinkedBuffs.aura.isItemActive(buff); }
 function uniq(arr) { return Array.from(new Set(arr)); }
@@ -33,9 +51,12 @@ function sceneActorIdsExcludingHost() {
   return uniq(canvas.tokens.placeables.map(t => t?.actor?.id).filter(id => id && id !== hostActor.id));
 }
 
-let hostBuffs = hostActor.items.filter(i => i.type === "buff" && TAG_RE.test(i.name ?? ""));
+let hostBuffs = hostActor.items.filter(i => {
+  if (i.type !== "buff" || !TAG_RE.test(i.name ?? "")) return false;
+  return buffNameMatchesTokenName(i.name, hostToken.name);
+});
 if (!hostBuffs.length) {
-  ui.notifications.warn('No host buffs found with an (ALLCAPS) tag in the name, e.g. "Haste (SPELL)".');
+  ui.notifications.warn('No host buffs found matching the token name and tag pattern, e.g. buff name contains part of "' + hostToken.name + '".');
   return;
 }
 
