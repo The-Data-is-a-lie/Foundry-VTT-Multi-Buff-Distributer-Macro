@@ -13,6 +13,14 @@ let SOCKET_NS = "pf1LinkedBuffsAura";
 
 function adConsole(...args) { console.log("AURA DISTRIBUTOR |", ...args); }
 
+// Serialize all reconciliation / counter mutation so overlapping passes can't
+// both pass the `alreadyHas` / `existing` guard and then each create a duplicate.
+let _reconcileChain = Promise.resolve();
+function runExclusive(fn) {
+    _reconcileChain = _reconcileChain.then(fn, fn);
+    return _reconcileChain;
+}
+
 // Centralized GM-side action handler so both local-GM calls and socket messages reuse the same logic
 async function handleGmAuraAction(action, data) {
     // NEW ACTION: NOTIFY GM
@@ -34,6 +42,10 @@ async function handleGmAuraAction(action, data) {
         await a.deleteEmbeddedDocuments("Item", data.ids);
     }
 
+    if (action === "createItems" && a) {
+        await a.createEmbeddedDocuments("Item", data.items);
+    }
+
     if (action === "updateHostBuffEligible" && a) {
         const buff = a.items.get(data.buffId);
         if (buff) {
@@ -47,9 +59,11 @@ async function handleGmAuraAction(action, data) {
         }
 
     if (action === "scheduleChanged") {
-        for (let t of canvas.tokens.placeables) {
-            await reconcileToken(t);
-        }
+        await runExclusive(async () => {
+            for (let t of canvas.tokens.placeables) {
+                await reconcileToken(t);
+            }
+        });
     }
 }
 
@@ -88,22 +102,18 @@ function hasOnlyOthersFlag(item) {
     return text.includes("onlyothers");
 }
 
-// ---------- Other only buff logic ----------
-function onlyOthersBuffLogic(item, ownerActor) {
-    // If the buff is marked as "only others" (has our specific flag) and the owner actor is the same as the target actor, return false to prevent application.
-    if (!item.getFlag(TA_SCOPE, "onlyOthers")) return true;
-    if (!ownerActor) return true; // If we can't determine ownership, default to allowing
-    return false; // Prevent application if it's an "only others" buff on its own owner
-}
-
 // Create or remove a counter buff on the host actor when a host buff marked
 // 'onlyOthers' is activated/deactivated. The counter buff negates numeric
 // changes so the host doesn't receive the effect while others do.
 async function ensureHostCounterForOnlyOthers(hostBuff) {
-    // creates 2 counter buffs everytime we activate/deactivate the onlyOthers buff
-    // Also creates counter buffs on targets (not just hosts)
     let hostActor = hostBuff.parent;
     if (!hostActor) return;
+
+    // Counter management runs ONLY on the GM. Non-GM callers route here via the
+    // "ensureHostCounter" gmExec action, which the GM's socket handler executes.
+    // Without this guard the player's local pass AND the GM's socketed pass would
+    // each create a counter (double-creation).
+    if (!game.user.isGM) return;
 
     // Only operate for buffs that explicitly contain the marker
     if (!hasOnlyOthersFlag(hostBuff)) return;
@@ -113,6 +123,10 @@ async function ensureHostCounterForOnlyOthers(hostBuff) {
     let counterName = `${baseName} (Host Counter)`;
     adConsole(`ensureHostCounterForOnlyOthers: ${counterName} for ${hostActor.name}`);
 
+    // Run the existing-check + create/delete inside the shared lock so two
+    // near-simultaneous toggles can't both see "no existing counter" and each
+    // create one (the classic double-counter race).
+    return runExclusive(async () => {
     // Consider an existing counter if it has the explicit flag, or if a same-named item already exists
     let existing = hostActor.items.find(i => (i.getFlag(TA_SCOPE, 'counterOf') === hostBuff.id) || i.name === counterName);
 
@@ -156,39 +170,32 @@ async function ensureHostCounterForOnlyOthers(hostBuff) {
         counterData.name = counterName;
         counterData.system = counterData.system || {};
         counterData.system.active = true;
+        // Replace (do NOT merge) our namespace: the resolved data was cloned from
+        // the host buff and still carries its `eligibleActors` schedule. If we kept
+        // it, reconcileToken would treat the counter as a host buff and distribute
+        // it to targets — cancelling the buff for everyone. Counters only ever live
+        // on the host, identified solely by `counterOf`.
         counterData.flags = counterData.flags || {};
-        counterData.flags[TA_SCOPE] = Object.assign(counterData.flags[TA_SCOPE] || {}, { counterOf: hostBuff.id });
+        counterData.flags[TA_SCOPE] = { counterOf: hostBuff.id };
         // Place in the same sort position as the original buff when possible
         if (typeof hostBuff.sort !== 'undefined') counterData.sort = hostBuff.sort;
 
         if (existing) {
             adConsole(`Ensuring counter exists: updating ${counterName} on ${hostActor.name}`);
-            if (game.user.isGM) {
-                await hostActor.deleteEmbeddedDocuments("Item", [existing.id]);
-                await hostActor.createEmbeddedDocuments("Item", [counterData]);
-            } else {
-                await game.pf1LinkedBuffs.gmExec.request("deleteItems", { actorId: hostActor.id, ids: [existing.id] });
-                await game.pf1LinkedBuffs.gmExec.request("createItems", { actorId: hostActor.id, items: [counterData] });
-            }
+            await hostActor.deleteEmbeddedDocuments("Item", [existing.id]);
+            await hostActor.createEmbeddedDocuments("Item", [counterData]);
         } else {
             adConsole(`Creating counter ${counterName} on ${hostActor.name}`);
-            if (game.user.isGM) {
-                await hostActor.createEmbeddedDocuments("Item", [counterData]);
-            } else {
-                await game.pf1LinkedBuffs.gmExec.request("createItems", { actorId: hostActor.id, items: [counterData] });
-            }
+            await hostActor.createEmbeddedDocuments("Item", [counterData]);
         }
     } else {
         // Remove existing counter when host buff deactivates
         if (existing) {
             adConsole(`Removing counter ${counterName} from ${hostActor.name}`);
-            if (game.user.isGM) {
-                await hostActor.deleteEmbeddedDocuments("Item", [existing.id]);
-            } else {
-                await game.pf1LinkedBuffs.gmExec.request("deleteItems", { actorId: hostActor.id, ids: [existing.id] });
-            }
+            await hostActor.deleteEmbeddedDocuments("Item", [existing.id]);
         }
     }
+    });
 }
 
 // ---------- Turn Stat buffs -> numeric (for others) ----------
@@ -276,7 +283,7 @@ async function trackHostBuffs(item, change, options, userId) {
 
     // 3. Trigger reconciliation for all tokens on the map
     // We use the GM execution request you already built to keep it synced
-    game.pf1LinkedBuffs.aura.scheduleChanged();
+    await game.pf1LinkedBuffs.aura.scheduleChanged();
 }
 
 
@@ -318,15 +325,12 @@ async function pruneLinkedOnToken(targetToken) {
             }
         }
 
-        // // Don't use this notification method (it's annoying and appears in the top right log instead of chat)
-        // if (shouldRemove) {
-        //     adConsole(`SUBTRACTING: ${item.name} from ${actor.name}`);
-        //     // NOTIFY GM OF REMOVAL
-        //     await game.pf1LinkedBuffs.gmExec.request("notifyGM", { 
-        //         message: `🔴 <b>${item.name}</b> removed from <b>${actor.name}</b> (${reason})` 
-        //     });
-        //     await game.pf1LinkedBuffs.gmExec.request("deleteItems", { actorId: actor.id, ids: [item.id] });
-        // }
+        // Re-enabled: actually remove stale copies. (The GM notification was the
+        // annoying part — only that was meant to be disabled, not the deletion.)
+        if (shouldRemove) {
+            adConsole(`SUBTRACTING: ${item.name} from ${actor.name} (${reason})`);
+            await game.pf1LinkedBuffs.gmExec.request("deleteItems", { actorId: actor.id, ids: [item.id] });
+        }
     }
 }
 
@@ -334,6 +338,9 @@ async function pruneLinkedOnToken(targetToken) {
 async function ensureScheduledOnToken(sourceToken, targetToken, hostBuff) {
     let targetActor = targetToken.actor;
     if (!targetActor || !isHostActive(hostBuff)) return;
+
+    // Never distribute counter buffs — they exist only to negate the host's own copy.
+    if (hostBuff.getFlag(TA_SCOPE, "counterOf")) return;
 
     let eligible = hostBuff.getFlag(TA_SCOPE, "eligibleActors") || [];
     if (!eligible.includes(targetActor.id)) return;
@@ -424,7 +431,7 @@ async function reconcileToken(token) {
     // 2. ADD second
     for (let source of canvas.tokens.placeables) {
         if (!source.actor) continue;
-        let hostBuffs = source.actor.items.filter(i => i.type === "buff" && isHostActive(i));
+        let hostBuffs = source.actor.items.filter(i => i.type === "buff" && isHostActive(i) && !i.getFlag(TA_SCOPE, "counterOf"));
         for (let hb of hostBuffs) {
             await ensureScheduledOnToken(source, token, hb);
         }
@@ -441,24 +448,28 @@ let updateTokenHandler = async (doc, change, options, userId) => {
 
     // Use a small delay (setTimeout) to ensure the spatial map has updated 
     // and animations have initialized or finished.
-    setTimeout(async () => {
+    setTimeout(() => {
         let movedToken = doc.object;
         if (!movedToken || !movedToken.actor) return;
 
         adConsole(`Processing movement for ${movedToken.name}...`);
 
-        // 1. Check the token that moved
-        await reconcileToken(movedToken);
+        // Queue onto the shared lock so a movement reconcile can't interleave
+        // with a scheduleChanged reconcile and produce duplicate copies.
+        runExclusive(async () => {
+            // 1. Check the token that moved
+            await reconcileToken(movedToken);
 
-        // 2. If a host moved, update everyone else relative to them
-        let isHost = movedToken.actor.items.some(i => i.getFlag(TA_SCOPE, "eligibleActors"));
-        if (isHost) {
-            for (let t of canvas.tokens.placeables) {
-                if (t.id !== movedToken.id) {
-                    await reconcileToken(t);
+            // 2. If a host moved, update everyone else relative to them
+            let isHost = movedToken.actor.items.some(i => i.getFlag(TA_SCOPE, "eligibleActors"));
+            if (isHost) {
+                for (let t of canvas.tokens.placeables) {
+                    if (t.id !== movedToken.id) {
+                        await reconcileToken(t);
+                    }
                 }
             }
-        }
+        });
     }, pingDelay);
 };
 
