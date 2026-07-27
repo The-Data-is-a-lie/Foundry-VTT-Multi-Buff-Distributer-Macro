@@ -2,10 +2,24 @@
    Buff Distributor — recipient picker
    =====================================================
 
-   Every rule is scoped under .pf1-buff-picker. As an inline <style> block inside a macro's
-   dialog these leaked into the whole application: a bare `select { width: 100% }` was being
-   applied to every <select> in every Foundry window for as long as the dialog had ever been
-   opened. A module's stylesheet is loaded for the entire session, so scoping is not optional. */
+   Almost every rule is scoped under .pf1-buff-picker or .pf1-buff-overview. As an inline <style>
+   block inside a macro's dialog these leaked into the whole application: a bare
+   `select { width: 100% }` was being applied to every <select> in every Foundry window for as
+   long as the dialog had ever been opened. A module's stylesheet is loaded for the entire
+   session, so scoping is not optional.
+
+   The exception is the sheet-button block at the bottom, which cannot be scoped that way — see
+   the comment there.
+
+   The palette lives on :root because the sheet buttons are outside .pf1-buff-picker and still
+   need it. That is safe in a way a normal unscoped rule is not: it declares two custom
+   properties under a private --pf1bd- prefix and sets no visual property on anything, so
+   nothing that does not explicitly read them can be affected. */
+
+:root {
+  --pf1bd-accent: 108, 208, 217;   /* "on" / primary */
+  --pf1bd-edge: 255, 255, 255;     /* neutral borders and fills */
+}
 
 .pf1-buff-picker { min-height: 460px; display: flex; flex-direction: column; gap: 10px; }
 
@@ -58,33 +72,52 @@
 }
 
 .pf1-buff-picker .btnRow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.pf1-buff-picker .btnRow button { flex: 1; }
+.pf1-buff-picker .btnRow button {
+  flex: 1;
+  border: 1px solid rgba(var(--pf1bd-edge), 0.32);
+  border-radius: 6px;
+  padding: 5px 10px;
+  background: rgba(var(--pf1bd-edge), 0.08);
+  font-weight: 600;
+  cursor: pointer;
+}
+.pf1-buff-picker .btnRow button:hover {
+  background: rgba(var(--pf1bd-edge), 0.18);
+  border-color: rgba(var(--pf1bd-edge), 0.58);
+}
 
 .pf1-buff-picker .toggleScroll { max-height: 480px; overflow: auto; padding-right: 6px; }
 
 /* Tag chips. Each one is a filter over the buff list below — never over the SCHEDULED section,
    which ignores them by design. */
 .pf1-buff-picker .chipRow { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+/* Both states are a real box. The off state used to be near-invisible — a transparent pill at
+   0.6 opacity — which made the whole row easy to miss and hid the fact that other tags existed
+   at all. Off is now a visible outlined box; on is filled with the accent. */
 .pf1-buff-picker .chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   width: auto;
   flex: 0 0 auto;
-  padding: 2px 10px;
+  padding: 4px 12px;
   line-height: 1.6;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: transparent;
-  opacity: 0.6;
+  border-radius: 6px;
+  border: 2px solid rgba(var(--pf1bd-edge), 0.35);
+  background: rgba(var(--pf1bd-edge), 0.08);
+  opacity: 1;
   cursor: pointer;
   font-size: 0.85em;
+  font-weight: 600;
 }
-.pf1-buff-picker .chip:hover { opacity: 0.85; }
+.pf1-buff-picker .chip:hover {
+  background: rgba(var(--pf1bd-edge), 0.18);
+  border-color: rgba(var(--pf1bd-edge), 0.6);
+}
 .pf1-buff-picker .chip.on {
-  opacity: 1;
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.45);
+  background: rgba(var(--pf1bd-accent), 0.35);
+  border-color: rgb(var(--pf1bd-accent));
+  box-shadow: inset 0 0 0 1px rgba(var(--pf1bd-accent), 0.5);
 }
 .pf1-buff-picker .chipCount { opacity: 0.6; font-size: 0.9em; }
 /* A dot means "something in this tag is live right now". */
@@ -140,11 +173,58 @@
   border: 1px solid var(--color-border-light-primary);
   border-radius: 10px;
 }
-.pf1-buff-picker .footerBar button { min-width: 160px; }
+/* Save is the primary action, so it gets the accent fill rather than the neutral box. */
+.pf1-buff-picker .footerBar button {
+  min-width: 160px;
+  border: 2px solid rgba(var(--pf1bd-accent), 0.75);
+  border-radius: 6px;
+  padding: 6px 12px;
+  background: rgba(var(--pf1bd-accent), 0.22);
+  font-weight: 600;
+  cursor: pointer;
+}
+.pf1-buff-picker .footerBar button:hover {
+  background: rgba(var(--pf1bd-accent), 0.4);
+  border-color: rgb(var(--pf1bd-accent));
+}
+.pf1-buff-picker .footerBar button:disabled { opacity: 0.45; cursor: default; }
 
 @media (min-height: 700px) {
   .pf1-buff-picker .scroll { max-height: 320px; }
   .pf1-buff-picker .toggleScroll { max-height: 620px; }
+}
+
+/* ---- Sheet buttons -------------------------------------------------------------------------
+   THE ONE UNSCOPED BLOCK IN THIS FILE, and it has to be. These buttons live inside pf1's own
+   actor-sheet DOM, not inside .pf1-buff-picker, and this stylesheet is loaded for the entire
+   session — so the containment has to come from the SELECTOR itself.
+
+   .pf1-buff-distributor-sheet-btn is applied by exactly one function, makeSheetButton() in
+   main.js, and by nothing else in Foundry. That is the whole guarantee. Never add a bare-tag
+   (`button { ... }`) or generic-descendant (`.flexcol button { ... }`) rule here: that is
+   precisely the leak that moving the picker out of its inline <style> block removed, and it
+   would this time land on pf1's own sheet controls. */
+.pf1-buff-distributor-sheet-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: calc(100% - 8px);
+  margin: 6px 4px;
+  padding: 6px 12px;
+  border: 2px solid rgba(var(--pf1bd-accent), 0.7);
+  border-radius: 6px;
+  background: rgba(var(--pf1bd-accent), 0.18);
+  color: inherit;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.pf1-buff-distributor-sheet-btn:hover {
+  background: rgba(var(--pf1bd-accent), 0.34);
+  border-color: rgb(var(--pf1bd-accent));
+  /* pf1 sets a text-shadow glow on button hover; matching it keeps this from looking foreign. */
+  text-shadow: none;
 }
 
 /* ---- Live schedules overview ---- */
