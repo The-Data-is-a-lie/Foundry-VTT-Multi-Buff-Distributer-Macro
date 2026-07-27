@@ -14,10 +14,11 @@
 //     in.
 
 import {
-  FLAG_SCOPE, UNTAGGED, eligibleOf, getAuraRange, groupBuffsForPicker, isBuffActive, parseTag,
+  FLAG_SCOPE, UNTAGGED, getAuraRange, groupBuffsForPicker, isBuffActive, parseTag,
   sectionsToRender as tagSections,
 } from "./aura-buff.js";
 import { request, scheduleChanged } from "./reconciler.js";
+import { arraysEqualAsSet, createStaging } from "./schedule-staging.js";
 
 const BOUNDS_KEY = "multBuffPickerBoundsV27";
 
@@ -64,6 +65,10 @@ export async function openPicker(hostToken = null) {
   const activeChips = new Set(grouping.preselected);
   let buffQuery = "";
 
+  // All the staged-versus-on-disk arithmetic, and the only thing that decides which documents a
+  // save writes. Lives in its own pure module so it can be tested without a Dialog.
+  const staging = createStaging(hostBuffs);
+
   function sectionsToRender() {
     const out = [];
 
@@ -78,10 +83,6 @@ export async function openPicker(hostToken = null) {
     return out;
   }
 
-  function getEligibleActorIds(buff) {
-    return eligibleOf(buff);
-  }
-
   function metaLine(buff) {
     let range = getAuraRange(buff);
     let rangeText = range === null ? "no range" : (range === 0 ? "∞" : `${range} ft`);
@@ -89,7 +90,7 @@ export async function openPicker(hostToken = null) {
     let icon = range === null ? "" : "📡";
     // The recipient count is what makes the SCHEDULED section actionable: it says how many
     // people are actually holding a copy of this right now.
-    let n = (stagedByBuffId.get(buff.id) ?? new Set()).size;
+    let n = staging.stagedIds(buff.id).length;
     let toText = n ? ` • → ${n} recipient${n === 1 ? "" : "s"}` : "";
     return `${icon} ${activeText} • ${rangeText}${toText}`;
   }
@@ -102,53 +103,15 @@ export async function openPicker(hostToken = null) {
   }
   function effectiveSelectedIds() { return uniq([...manualSelected, ...targetSelected]); }
 
-  // staging from persisted flags
-  let stagedByBuffId = new Map();
-  // What was on disk when the dialog opened, so a save can write only what actually changed.
-  // The list is now every distributable buff on the actor rather than the three or four the old
-  // name filter let through, and blindly writing all of them would stamp `eligibleActors: []`
-  // onto buffs that never had the flag — turning every buff on the sheet into a host buff with
-  // an empty schedule.
-  let originalByBuffId = new Map();
-  for (let b of hostBuffs) {
-    const ids = getEligibleActorIds(b);
-    stagedByBuffId.set(b.id, new Set(ids));
-    originalByBuffId.set(b.id, ids);
-  }
-  let removedPairs = []; // {buffName, actorId}
-
-  function stagedScheduledUnion() {
-    let all = [];
-    for (let set of stagedByBuffId.values()) all.push(...set);
-    return uniq(all).filter(id => id !== hostActor.id);
-  }
-  function actorHasBuffStaged(actorId, buffId) {
-    let set = stagedByBuffId.get(buffId) || new Set();
-    return set.has(actorId);
-  }
-  function selectedBuffState(buffId, selectedIds) {
-    let set = stagedByBuffId.get(buffId) || new Set();
-    let some = selectedIds.some(id => set.has(id));
-    let all = selectedIds.length > 0 && selectedIds.every(id => set.has(id));
-    return { some, all };
-  }
-
-  function arraysEqualAsSet(a, b) {
-    let A = new Set(a); let B = new Set(b);
-    if (A.size !== B.size) return false;
-    for (let x of A) if (!B.has(x)) return false;
-    return true;
-  }
-
   // Returns the number of things that failed, so the caller can say what actually happened
   // instead of announcing "Save complete." either way.
   async function saveSchedulesVerified() {
     let failures = 0;
+    // Computed once, up front, from the current staged state — never accumulated as the user
+    // clicks. A buff toggled off and back on before saving produces no intents at all.
+    const { setSchedule, unschedule } = staging.diff();
 
-    for (let b of hostBuffs) {
-      let eligibleIds = Array.from(stagedByBuffId.get(b.id) || new Set());
-      if (arraysEqualAsSet(originalByBuffId.get(b.id) ?? [], eligibleIds)) continue;   // untouched
-
+    for (const { buffId, buffName, eligibleIds } of setSchedule) {
       // setSchedule resolves with the schedule AS READ BACK by the GM that wrote it. That is
       // what makes verification identical for every user: this used to be guarded by `if
       // (game.user.isGM)`, with a comment conceding that a player's immediate readback "will
@@ -157,24 +120,24 @@ export async function openPicker(hostToken = null) {
       try {
         readBack = await request("setSchedule", {
           hostActorId: hostActor.id,
-          buffId: b.id,
+          buffId,
           eligibleIds
         });
       } catch (e) {
         failures++;
-        ui.notifications.error(`FAILED saving schedule for "${b.name}": ${e?.message ?? e}`);
+        ui.notifications.error(`FAILED saving schedule for "${buffName}": ${e?.message ?? e}`);
         continue;
       }
 
       if (!arraysEqualAsSet(readBack ?? [], eligibleIds)) {
         failures++;
-        ui.notifications.error(`Schedule did NOT persist on "${b.name}". Saved=${eligibleIds.length}, ReadBack=${(readBack ?? []).length}.`);
+        ui.notifications.error(`Schedule did NOT persist on "${buffName}". Saved=${eligibleIds.length}, ReadBack=${(readBack ?? []).length}.`);
       } else {
-        originalByBuffId.set(b.id, eligibleIds);   // this is the new on-disk state
+        staging.markSaved(buffId, eligibleIds);   // this is the new on-disk state
       }
     }
 
-    for (let { buffName, actorId } of removedPairs) {
+    for (const { buffName, actorId } of unschedule) {
       try {
         await request("unschedule", { hostActorId: hostActor.id, buffName, actorId });
       } catch (e) {
@@ -182,7 +145,6 @@ export async function openPicker(hostToken = null) {
         ui.notifications.error(`FAILED removing "${buffName}" from ${actorName(actorId)}: ${e?.message ?? e}`);
       }
     }
-    removedPairs.length = 0;
 
     try {
       await scheduleChanged({ hostTokenId: hostToken.id });
@@ -395,7 +357,7 @@ export async function openPicker(hostToken = null) {
       }
 
       function computeScheduledDropdownIds() {
-        return uniq([...stagedScheduledUnion(), ...effectiveSelectedIds()])
+        return uniq([...staging.stagedUnion(), ...effectiveSelectedIds()])
           .filter(id => id !== hostActor.id)
           .sort((a, b) => actorName(a).localeCompare(actorName(b)));
       }
@@ -445,7 +407,7 @@ export async function openPicker(hostToken = null) {
         const badgeBuffs = sectionsToRender().flatMap(s => s.buffs);
         $selectedList.html(ids.map(id => {
           let badges = badgeBuffs.map(b => {
-            let on = actorHasBuffStaged(id, b.id);
+            let on = staging.isStaged(b.id, id);
             let tag = parseTag(b.name) ?? "BUFF";
             return `<span class="badge ${on ? "" : "off"}" title="${esc(b.name)}">${esc(tag)}</span>`;
           }).join("");
@@ -498,7 +460,7 @@ export async function openPicker(hostToken = null) {
 
         const body = sections.map(sec => {
           const rows = sec.buffs.map(buff => {
-            const { some, all } = selectedBuffState(buff.id, ids);
+            const { some, all } = staging.selectedBuffState(buff.id, ids);
             const tag = parseTag(buff.name);
             return `
               <label class="tog">
@@ -522,27 +484,14 @@ export async function openPicker(hostToken = null) {
 
         $togglePane.find(".multiToggle").each((_, el) => {
           let buffId = el.dataset.buffid;
-          let { some, all } = selectedBuffState(buffId, ids);
+          let { some, all } = staging.selectedBuffState(buffId, ids);
           el.indeterminate = some && !all;
         });
 
         $togglePane.find(".multiToggle").off("change").on("change", (ev) => {
           let buffId = ev.currentTarget.dataset.buffid;
-          let buff = hostActor.items.get(buffId);
-          if (!buff) return;
-
           let state = snapUIState();
-          let selectedIds = effectiveSelectedIds();
-          let stagedSet = stagedByBuffId.get(buffId) || new Set();
-          let { all } = selectedBuffState(buffId, selectedIds);
-
-          if (all) {
-            selectedIds.forEach(id => { if (stagedSet.has(id)) { stagedSet.delete(id); removedPairs.push({ buffName: buff.name, actorId: id }); } });
-          } else {
-            selectedIds.forEach(id => stagedSet.add(id));
-          }
-
-          stagedByBuffId.set(buffId, stagedSet);
+          staging.toggleForSelection(buffId, effectiveSelectedIds());
           setDirty(true);
           renderAll(true, state);
         });
@@ -564,10 +513,7 @@ export async function openPicker(hostToken = null) {
       $removeTargetBtn.on("click", () => {
         let id = $scheduledSelect.val();
         if (!id) return;
-        for (let buff of hostBuffs) {
-          let set = stagedByBuffId.get(buff.id) || new Set();
-          if (set.has(id)) { set.delete(id); stagedByBuffId.set(buff.id, set); removedPairs.push({ buffName: buff.name, actorId: id }); }
-        }
+        staging.removeActorEverywhere(id);
         manualSelected.delete(id);
         setDirty(true);
         renderAll(true);
