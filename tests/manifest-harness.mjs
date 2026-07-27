@@ -28,6 +28,12 @@ console.log("\nIdentity");
 {
   assert(manifest.id === MODULE_ID,
     `module.json id matches the one the code uses (${manifest.id} vs ${MODULE_ID})`);
+  // Foundry discovers modules by scanning Data/modules/*/module.json and validates the id
+  // against the directory it was found in. A mismatch is not a warning — the package is skipped
+  // outright, and the only sign is one line in the server log. Nothing else in this file would
+  // catch it, because every declared path still resolves perfectly well from the wrong folder.
+  assert(path.basename(ROOT) === manifest.id,
+    `the install directory is named after the module id (dir "${path.basename(ROOT)}" vs id "${manifest.id}")`);
   assert(SOCKET_CHANNEL === `module.${manifest.id}`,
     `the socket channel is the module's own (${SOCKET_CHANNEL})`);
   // Without this Foundry does NOT relay module.<id> messages: they emit locally and reach
