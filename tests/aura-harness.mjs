@@ -145,8 +145,8 @@ async function run() {
     assert(allyTok.actor.items.countByName("Aura Bless (AB)") === 0, `out-of-range copy pruned from the synthetic token actor (got ${allyTok.actor.items.countByName("Aura Bless (AB)")})`);
   }
 
-  // ---- H: picker unschedule path — deleteGrantedCopyForActor removes the granted copy ----
-  console.log("\nH) deleteGrantedCopyForActor handler removes the granted copy (picker unschedule)");
+  // ---- H: picker unschedule path — the broker's unschedule removes the granted copy ----
+  console.log("\nH) the unschedule intent removes the granted copy (picker remove-target)");
   {
     freshWorld();
     const host = addActor("host", "Host");
@@ -155,9 +155,10 @@ async function run() {
     await host.createEmbeddedDocuments("Item", [buff("Bless (BL)", { eligible: ["ally"] })]);
     await scheduleChanged();
     assert(allyTok.actor.items.countByName("Bless (BL)") === 1, "ally has the copy before unschedule");
-    await engine.request("deleteGrantedCopyForActor",
-      { hostActorId: "host", buffName: "Bless (BL)", actorId: "ally", reason: "unscheduled" });
-    assert(allyTok.actor.items.countByName("Bless (BL)") === 0, `deleteGrantedCopyForActor removed the copy (got ${allyTok.actor.items.countByName("Bless (BL)")})`);
+    const res = await engine.request("unschedule",
+      { hostActorId: "host", buffName: "Bless (BL)", actorId: "ally" });
+    assert(allyTok.actor.items.countByName("Bless (BL)") === 0, `unschedule removed the copy (got ${allyTok.actor.items.countByName("Bless (BL)")})`);
+    assert(res.result?.removed === 1, `and reports how many it removed (got ${JSON.stringify(res)})`);
   }
 
   // ---- I: hysteresis — the (range, range+HYST] band neither prunes existing nor adds new ----

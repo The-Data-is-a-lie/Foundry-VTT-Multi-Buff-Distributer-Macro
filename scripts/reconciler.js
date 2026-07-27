@@ -16,6 +16,7 @@ import {
     counterOfId, eligibleOf, getAuraRange, hasOnlyOthers, isBuffActive, linkOf,
 } from "./aura-buff.js";
 import { counterData, grantData } from "./derive.js";
+import { createBroker } from "./gm-broker.js";
 
 // ---- Anti-flap + audit tuning (safe to adjust) ----
 const EPS = 1e-6;
@@ -167,66 +168,88 @@ async function reconcileIdle() {
     await _reconcileChain;
 }
 
-// Centralized GM-side action handler so both local-GM calls and socket messages reuse the same logic
-async function handleGmAuraAction(action, data) {
-    // Resolve the operative actor. For UNLINKED tokens the granted copies live on the
-    // token's synthetic ActorDelta actor, which shares the BASE actor's id — so
-    // game.actors.get(actorId) returns the wrong (base) actor and deletes fail with
-    // "Item <id> does not exist". Prefer the live token actor when a tokenId is given;
-    // fall back to game.actors.get for host-actor actions (eligible/counter).
-    const a = data.tokenId
-        ? (canvas.tokens.get(data.tokenId)?.actor ?? game.actors.get(data.actorId || data.hostActorId))
-        : game.actors.get(data.actorId || data.hostActorId);
+// ---------- Local writes (GM-side; never cross the wire) ----------
+// Resolve the actor to write to. For UNLINKED tokens the granted copies live on the token's
+// synthetic ActorDelta actor, which shares the BASE actor's id — so game.actors.get(actorId)
+// returns the wrong (base) actor and deletes fail with "Item <id> does not exist". Prefer the
+// live token actor when a tokenId is given; fall back to game.actors.get for host-actor work.
+function resolveActor({ tokenId, actorId, hostActorId } = {}) {
+    return tokenId
+        ? (canvas.tokens.get(tokenId)?.actor ?? game.actors.get(actorId || hostActorId))
+        : game.actors.get(actorId || hostActorId);
+}
 
-    // Picker "unschedule / remove target": delete the granted copy from every token of
-    // the given (recipient) actor. Iterates tokens so it reaches unlinked synthetic
-    // actors, and matches by source so it only removes copies granted by this host.
-    if (action === "deleteGrantedCopyForActor") {
-        const { hostActorId, buffName, actorId } = data;
-        for (let tok of canvas.tokens.placeables) {
+// createItems/deleteItems used to be broker actions, but tracing every caller shows they are
+// only ever reached from applyPlan (inside a GM-gated reconcile) and rebuildGrantedCopies
+// (which returns early unless GM). Nothing about them was ever remote, so they are plain local
+// calls now — which is what lets the broker's vocabulary be intents rather than DB operations.
+async function deleteItemsLocal({ tokenId, actorId, ids = [], render }) {
+    const a = resolveActor({ tokenId, actorId });
+    if (!a) return 0;
+    // Only delete ids actually present on the resolved actor — guards the wrong-actor case AND
+    // double-delete races (both throw "Item does not exist").
+    const present = ids.filter(id => a.items.get(id));
+    if (present.length) await a.deleteEmbeddedDocuments("Item", present, render === false ? { render: false } : {});
+    return present.length;
+}
+
+async function createItemsLocal({ tokenId, actorId, items = [], render }) {
+    const a = resolveActor({ tokenId, actorId });
+    if (!a || !items.length) return 0;
+    await a.createEmbeddedDocuments("Item", items, render === false ? { render: false } : {});
+    return items.length;
+}
+
+// ---------- Broker actions (the whole cross-client vocabulary) ----------
+// Four intents. Each returns something the caller can actually verify, which is what makes an
+// awaited ack worth having: a player saving a schedule gets the GM's authoritative read-back
+// rather than its own optimistic guess.
+const BROKER_ACTIONS = {
+    /** A player (or GM) saved a schedule on a host buff. Returns the ids AS READ BACK. */
+    async setSchedule({ hostActorId, buffId, eligibleIds }) {
+        const actor = resolveActor({ hostActorId });
+        if (!actor) throw new Error(`no such actor ${hostActorId}`);
+        const buff = actor.items.get(buffId);
+        if (!buff) throw new Error(`no such buff ${buffId} on ${actor.name}`);
+        await buff.setFlag(FLAG_SCOPE, "eligibleActors", eligibleIds ?? []);
+        return eligibleOf(actor.items.get(buffId));
+    },
+
+    /**
+     * Picker "remove target": delete the granted copy from every token of the given (recipient)
+     * actor. Iterates tokens so it reaches unlinked synthetic actors, and matches by source so
+     * it only removes copies granted by this host.
+     */
+    async unschedule({ hostActorId, buffName, actorId }) {
+        let removed = 0;
+        for (const tok of canvas.tokens.placeables) {
             const ta = tok.actor;
             if (!ta || ta.id !== actorId) continue;
             const ids = ta.items
                 .filter(i => i.type === "buff" && i.name === buffName && linkOf(i)?.sourceActorId === hostActorId)
                 .map(i => i.id);
-            if (ids.length) await ta.deleteEmbeddedDocuments("Item", ids);
+            if (ids.length) { await ta.deleteEmbeddedDocuments("Item", ids); removed += ids.length; }
         }
-        return;
-    }
+        return { removed };
+    },
 
-    if (!a && action !== "scheduleChanged") return;
+    /** A host buff marked `onlyothers` was toggled: create or remove its negating counter. */
+    async ensureCounter({ hostActorId, buffId }) {
+        const actor = resolveActor({ hostActorId });
+        const buff = actor?.items?.get(buffId);
+        if (!buff) return { counter: false };
+        await ensureHostCounterForOnlyOthers(buff);
+        return { counter: !!actor.items.find(i => counterOfId(i) === buffId) };
+    },
 
-    // The reconciler suppresses per-write renders and refreshes once at the end of the pass
-    // (see applyPlan). Other callers omit the flag and keep Foundry's default behaviour.
-    const writeOpts = data.render === false ? { render: false } : {};
-
-    if (action === "deleteItems" && a) {
-        // Only delete ids actually present on the resolved actor — guards the
-        // wrong-actor case AND double-delete races (both throw "Item does not exist").
-        const present = (data.ids || []).filter(id => a.items.get(id));
-        if (present.length) await a.deleteEmbeddedDocuments("Item", present, writeOpts);
-    }
-
-    if (action === "createItems" && a) {
-        await a.createEmbeddedDocuments("Item", data.items, writeOpts);
-    }
-
-    if (action === "updateHostBuffEligible" && a) {
-        const buff = a.items.get(data.buffId);
-        if (buff) {
-            await buff.setFlag(FLAG_SCOPE, "eligibleActors", data.eligibleIds);
-        }
-    }
-
-        if (action === "ensureHostCounter" && a) {
-            const buff = a.items.get(data.buffId);
-            if (buff) await ensureHostCounterForOnlyOthers(buff);
-        }
-
-    if (action === "scheduleChanged") {
+    /** Something changed; run a pass and wait for it to drain. */
+    async reconcile() {
         await requestReconcile();
-    }
-}
+        return { ok: true };
+    },
+};
+
+export const broker = createBroker({ channel: SOCKET_CHANNEL, handlers: BROKER_ACTIONS });
 
 // ---------- Parsing & Helpers ----------
 function getTrueCenter(token) {
@@ -259,11 +282,10 @@ async function ensureHostCounterForOnlyOthers(hostBuff) {
     let hostActor = hostBuff.parent;
     if (!hostActor) return;
 
-    // Counter management runs ONLY on the GM. Non-GM callers route here via the
-    // "ensureHostCounter" gmExec action, which the GM's socket handler executes.
-    // Without this guard the player's local pass AND the GM's socketed pass would
-    // each create a counter (double-creation).
-    if (!game.user.isGM) return;
+    // The `if (!game.user.isGM) return` that used to sit here is gone. It existed because
+    // gmExec.request ran the action locally AND emitted it, so a player's own pass and the GM's
+    // socketed pass would each create a counter. The broker executes on exactly one client, so
+    // the guard has nothing left to prevent — and it can no longer be reached from a non-GM.
 
     // Only operate for buffs that explicitly contain the marker
     if (!hasOnlyOthers(hostBuff)) return;
@@ -320,10 +342,11 @@ async function trackHostBuffs(item, change, options, userId) {
     const state = change.system.active ? "ACTIVATED" : "DEACTIVATED";
     adConsole(`Host Buff '${item.name}' ${state} on ${item.parent.name}. Reconciling scene...`);
 
-    // Ensure host counter exists/removed on the GM. If we're not GM, ask GM to do it.
+    // The broker short-circuits on the serving GM and emits from anyone else, so there is one
+    // call here rather than a branch. It also means only ONE client acts when several GMs are
+    // logged in, which the old `if (game.user.isGM)` could not guarantee.
     try {
-        if (game.user.isGM) await ensureHostCounterForOnlyOthers(item);
-        else await request("ensureHostCounter", { hostActorId: item.parent.id, buffId: item.id });
+        await broker.request("ensureCounter", { hostActorId: item.parent.id, buffId: item.id });
     } catch (e) {
         adError('Error ensuring host counter for onlyOthers:', e);
     }
@@ -523,13 +546,13 @@ async function applyPlan(plan) {
         for (const e of plan.deletes.values()) {
             if (!e.ids.length) continue;
             touched.add(e.tokenId);
-            await request("deleteItems",
+            await deleteItemsLocal(
                 { tokenId: e.tokenId, actorId: e.actorId, ids: e.ids, render: false });
         }
         for (const e of plan.creates.values()) {
             if (!e.items.length) continue;
             touched.add(e.tokenId);
-            await request("createItems",
+            await createItemsLocal(
                 { tokenId: e.tokenId, actorId: e.actorId, items: e.items, render: false });
         }
     } finally {
@@ -543,50 +566,6 @@ async function applyPlan(plan) {
             }
         }
     }
-}
-
-// ---------- Infrastructure & GM Execution ----------
-// Step 5 replaces this with a real request/response broker in gm-broker.js. Until then it keeps
-// the original fire-and-forget semantics verbatim, so nothing about the split changes behaviour.
-export async function request(action, data) {
-    const payload = data || {};
-    const gmOnline = game.users.some(u => u.isGM && u.active);
-
-    // For most actions, we:
-    // 1) Try locally (within this user's permissions)
-    // 2) If a GM is online and we're not GM, ALSO ping the GM
-    try {
-        await handleGmAuraAction(action, payload);
-    } catch (e) {
-        adError("Local gmExec action failed (likely permission issue):", e);
-    }
-
-    if (!game.user.isGM && gmOnline) {
-        game.socket.emit(SOCKET_CHANNEL, { action, data: payload, fromUserId: game.user.id });
-    }
-    return { ok: true };
-}
-
-// The GM-side receiver: when a player emits, a GM client actually performs the work. Registered
-// and torn down by activate()/deactivate() rather than at load, so there is nothing left for the
-// old "off before on" dance to clean up.
-let _socketHandler = null;
-function startSocketListener() {
-    if (!game.user.isGM || _socketHandler) return;
-    adConsole("Registering GM socket handler on", SOCKET_CHANNEL);
-    _socketHandler = async (msg) => {
-        if (!msg?.action) return;
-        const { action, data, fromUserId } = msg;
-        const fromName = game.users.get(fromUserId)?.name ?? fromUserId ?? "unknown";
-        adConsole("GM socket received action:", action, "from", fromName, data);
-        await handleGmAuraAction(action, data || {});
-    };
-    game.socket.on(SOCKET_CHANNEL, _socketHandler);
-}
-function stopSocketListener() {
-    if (!_socketHandler) return;
-    try { game.socket.off(SOCKET_CHANNEL, _socketHandler); } catch (e) { /* never registered */ }
-    _socketHandler = null;
 }
 
 // Reconcile every token on the scene. Shared by the scheduleChanged action and the audit loop.
@@ -698,7 +677,7 @@ async function rebuildGrantedCopies() {
             for (const item of actor.items) if (linkOf(item)) ids.push(item.id);
             if (!ids.length) continue;
             removed += ids.length;
-            await request("deleteItems",
+            await deleteItemsLocal(
                 { tokenId: token.id, actorId: actor.id, ids, render: false });
         }
 
@@ -790,7 +769,7 @@ export function activate() {
     if (_active) return;
     _active = true;
     for (const [hook, fn] of HOOKS) Hooks.on(hook, fn);
-    startSocketListener();
+    broker.activate();
     // Seed last-known positions so the first moveToken after load reflects a real move.
     // canvasReady has usually already fired by the time `ready` runs, so the handler above
     // cannot be relied on for the FIRST scene — only for every scene change after it.
@@ -802,7 +781,7 @@ export function deactivate() {
     if (!_active) return;
     _active = false;
     for (const [hook, fn] of HOOKS) Hooks.off(hook, fn);
-    stopSocketListener();
+    broker.deactivate();
     stopAudit();
 }
 
@@ -896,6 +875,15 @@ function startAudit() {
 
 export { getAuraRange, isBuffActive, cleanupOrphans, rebuildGrantedCopies };
 
+/**
+ * Ask a GM client to perform one of the four intents in BROKER_ACTIONS. This is the only way
+ * anything outside a GM-gated code path is allowed to write.
+ */
+export const request = (action, data) => broker.request(action, data);
+
+/** True on the one client that actually executes broker actions. */
+export const servesRequests = () => broker.servesRequests();
+
 /** Resolves when all currently-queued reconciliation work has drained (test hook). */
 export const idle = () => reconcileIdle();
 
@@ -925,18 +913,13 @@ export async function setLeanCopies(value) {
 }
 export const getLeanCopies = () => leanCopies();
 
+/**
+ * Something changed; get a reconcile pass run on a GM client. The isGM/socket branch this used
+ * to carry is exactly what the broker exists to hide — one call, either path.
+ */
 export async function scheduleChanged(data = {}) {
-    // Always route scheduleChanged through a GM when possible so that
-    // add/remove buff reconciliation runs with full permissions.
-    if (game.user.isGM) {
-        adConsole("scheduleChanged invoked on GM client.", data);
-        await handleGmAuraAction("scheduleChanged", data);
-        return { ok: true };
-    } else {
-        adConsole("scheduleChanged invoked on non-GM; emitting to GM via socket.", data);
-        game.socket.emit(SOCKET_CHANNEL, { action: "scheduleChanged", data, fromUserId: game.user.id });
-        return { ok: true };
-    }
+    adConsole("scheduleChanged", data);
+    return broker.request("reconcile", data);
 }
 
 /**

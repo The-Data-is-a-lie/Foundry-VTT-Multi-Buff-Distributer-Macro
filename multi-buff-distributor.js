@@ -113,7 +113,7 @@ async function saveSchedulesVerified() {
   for (let b of hostBuffs) {
     let eligibleIds = Array.from(stagedByBuffId.get(b.id) || new Set());
 
-    let res = await game.pf1LinkedBuffs.gmExec.request("updateHostBuffEligible", {
+    let res = await game.pf1LinkedBuffs.gmExec.request("setSchedule", {
       hostActorId: hostActor.id,
       buffId: b.id,
       eligibleIds
@@ -141,11 +141,10 @@ async function saveSchedulesVerified() {
   }
 
   for (let { buffName, actorId } of removedPairs) {
-    await game.pf1LinkedBuffs.gmExec.request("deleteGrantedCopyForActor", {
+    await game.pf1LinkedBuffs.gmExec.request("unschedule", {
       hostActorId: hostActor.id,
       buffName,
-      actorId,
-      reason: "unscheduled"
+      actorId
     });
   }
   removedPairs.length = 0;

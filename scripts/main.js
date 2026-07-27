@@ -64,6 +64,7 @@ const api = {
 
     // GM-side execution. Step 5 replaces this with a real request/response broker.
     request: engine.request,
+    servesRequests: engine.servesRequests,
 };
 
 // TRANSITIONAL — deleted in the step that brings the picker into the module.

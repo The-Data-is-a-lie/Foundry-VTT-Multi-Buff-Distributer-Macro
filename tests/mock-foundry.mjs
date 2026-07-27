@@ -173,9 +173,16 @@ export function installFoundryMocks({ instrumented = false } = {}) {
   globalThis.game = {
     system: { id: "pf1" },
     user: { id: "gm1", isGM: true },
-    users: Object.assign(
-      [{ id: "gm1", isGM: true, active: true, name: "GM" }],
-      { get(id) { return this.find(u => u.id === id); } }
+    // Object.defineProperties, not Object.assign: assign would *invoke* the activeGM getter
+    // while copying it, and copy the value instead of the accessor.
+    users: Object.defineProperties(
+      [{ id: "gm1", isGM: true, active: true, name: "GM", isSelf: true }],
+      {
+        get: { value(id) { return this.find(u => u.id === id); } },
+        // Core designates exactly one active GM to perform world-mutating work. The broker
+        // elects off this, so the mock has to model it.
+        activeGM: { get() { return this.find(u => u.isGM && u.active) ?? null; } },
+      }
     ),
     get actors() { return world.actors; },   // a Map — already has .get(id)
     socket: { emit() {}, on() {}, off() {} },
