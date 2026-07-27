@@ -146,6 +146,8 @@ export function installFoundryMocks({ instrumented = false } = {}) {
     fire(name, ...args) { return (hooks[name] ?? []).map(fn => fn(...args)); },
     /** The first handler registered for a hook — how harnesses reach a specific one. */
     handler(name, index = 0) { return hooks[name]?.[index]; },
+    /** Plant a persisted setting record for a key nobody registers (i.e. a macro leftover). */
+    setLegacySetting(key, value) { globalThis.game.settings.storage.get("world").put(key, value); },
   };
 
   globalThis.Hooks = {
@@ -184,6 +186,13 @@ export function installFoundryMocks({ instrumented = false } = {}) {
     settings: {
       settings: new Map(),
       _values: new Map(),
+      // The persisted store, which holds records for keys nobody registers any more — the only
+      // way to read a setting left behind by the macro version.
+      storage: new Map([["world", {
+        _recs: new Map(),
+        getSetting(key) { return this._recs.get(key); },
+        put(key, value) { this._recs.set(key, { key, value }); },
+      }]]),
       register(ns, key, cfg) {
         const id = `${ns}.${key}`;
         if (this.settings.has(id)) throw new Error(`setting ${id} already registered`);

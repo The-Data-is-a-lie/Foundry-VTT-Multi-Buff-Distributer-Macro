@@ -331,6 +331,27 @@ async function run() {
     assert(world.hooks["moveToken"].length === before, "re-activating after deactivate restores exactly one handler");
   }
 
+  // ---- O: the one setting that migrates out of the system's namespace ----
+  // Once the macro stops running nothing registers `pf1.pf1AuraLeanCopies`, so reading it the
+  // normal way throws. The migration has to go to the persisted record instead, and it has to
+  // run exactly once per world however many times a GM reloads.
+  console.log("\nO) Settings migration: the macro's lean-copies value carries over, once");
+  {
+    freshWorld();
+    assert(engine.getLeanCopies() === false, "module setting starts at its default");
+    world.setLegacySetting("pf1.pf1AuraLeanCopies", "true");   // stored JSON, as Foundry keeps it
+
+    const first = await engine.migrateSettings();
+    assert(first.migrated === true, `first run reports a migration (got ${JSON.stringify(first)})`);
+    assert(engine.getLeanCopies() === true, "the macro's value is now the module's value");
+
+    // Someone re-ticks the checkbox off; a later reload must not resurrect the old value.
+    await engine.setLeanCopies(false);
+    const second = await engine.migrateSettings();
+    assert(second.migrated === false, `second run is a no-op (got ${JSON.stringify(second)})`);
+    assert(engine.getLeanCopies() === false, "the user's later choice survives a reload");
+  }
+
   console.log(`\n${"=".repeat(48)}\nRESULT: ${pass} passed, ${fail} failed\n`);
   process.exit(fail ? 1 : 0);
 }

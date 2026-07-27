@@ -23,15 +23,24 @@ const FLAP_DEBOUNCE_MS = 600;    // min ms between flips of the same (apply|rm) 
 const AUDIT_ENABLED = true;
 const AUDIT_INTERVAL_MS = 700;   // GM-side safety-sweep cadence
 
-let TA_SCOPE = "world"; // Matches your Picker script
-// IMPORTANT:
-// Socket messages are only relayed by Foundry on active system/module channels.
-// Using a non-existent module channel will emit locally but not reach other clients.
-// Route through the active system channel and namespace our payload.
-//
-// A function, not a constant: `game.system` does not exist when this file is imported.
-export function socketChannel() { return `system.${game.system.id}`; }
-export const SOCKET_NS = "pf1LinkedBuffsAura";
+// The module id. Frozen: it is simultaneously the socket channel, the settings namespace and the
+// install directory name, so changing it orphans every one of them.
+export const MODULE_ID = "pf1-aura-distributor";
+
+// Schedules, links and counters are stored under scope "world" and stay there PERMANENTLY.
+// Migrating would mean walking every game.actors actor AND every scene.tokens[].actor on every
+// scene — the unlinked ActorDelta actors, where the id collision documented below bites — which
+// is a lot of exposure for a rename. Leaving it also means disabling the module leaves the old
+// macros working against exactly the same data.
+export const FLAG_SCOPE = "world";
+let TA_SCOPE = FLAG_SCOPE;
+
+// Foundry only relays socket messages on a channel some active package owns. A macro had no
+// package id, so it had to borrow the system's channel and namespace its payload inside it —
+// the reason for the old `system.pf1` + "pf1LinkedBuffsAura" envelope. The module owns
+// `module.pf1-aura-distributor` outright (module.json declares `"socket": true`, without which
+// Foundry silently refuses to relay it), so the envelope is gone and the payload is the message.
+export const SOCKET_CHANNEL = `module.${MODULE_ID}`;
 
 function adConsole(...args) { if (DEBUG) console.log("AURA DISTRIBUTOR |", ...args); }
 // Errors always surface, regardless of DEBUG.
@@ -43,22 +52,23 @@ function adError(...args) { console.warn("AURA DISTRIBUTOR |", ...args); }
 // with a one-line "Granted by <host>", cutting payload ~59% and telling the recipient the one
 // thing the copy never used to say: where it came from.
 //
-// Registered under the system id because a macro had no package id of its own. Step 3 moves it
-// to the module's own namespace and migrates the stored value.
-//
 // The registration used to be guarded by `game.settings.settings.has(...)` because re-running
 // the macro would throw on a duplicate key. A module's esmodule is imported exactly once per
 // client, so the guard has nothing left to protect against and is gone; a duplicate key now
 // means a real bug (registerSettings called twice) and should throw.
-export function settingNamespace() { return game.system.id; }
-export const SETTING_KEY = "pf1AuraLeanCopies";
+export const SETTING_KEY = "leanCopies";
+const MIGRATION_KEY = "migrationVersion";
+const MIGRATION_VERSION = 1;
+
+// Where the macro kept it: in the SYSTEM's namespace, because it had none of its own.
+const LEGACY_SETTING_ID = "pf1.pf1AuraLeanCopies";
 
 // Called from main.js inside `Hooks.once("init")` — the only moment Foundry accepts a
 // registration. It lives here rather than in main.js because this file is the only consumer of
 // the value, and because the harnesses can then exercise the real descriptor instead of a
 // hand-copied one that could silently drift.
 export function registerSettings() {
-    game.settings.register(settingNamespace(), SETTING_KEY, {
+    game.settings.register(MODULE_ID, SETTING_KEY, {
         name: "Aura Distributor: lean buff copies",
         hint: "Replace the copied description on granted aura buffs with \"Granted by <host>\". "
             + "Cuts network traffic substantially. Existing copies are rebuilt when this changes.",
@@ -72,10 +82,59 @@ export function registerSettings() {
         onChange: () => rebuildGrantedCopies()
             ?.catch(e => adError("rebuild after lean-copies change failed", e)),
     });
+
+    // Not shown in the settings UI. Its only job is to make the migration below run once ever,
+    // per world, rather than on every GM's every load.
+    game.settings.register(MODULE_ID, MIGRATION_KEY, {
+        scope: "world", config: false, type: Number, default: 0,
+    });
+}
+
+/**
+ * Carry the one setting the macro owned into the module's namespace. GM-only, once per world.
+ *
+ * The wrinkle: now that the macro no longer runs, nothing registers `pf1.pf1AuraLeanCopies`, so
+ * `game.settings.get("pf1", …)` THROWS rather than returning the stored value. The persisted
+ * record is still sitting in the world's settings store, so read it there instead.
+ *
+ * The stored default was false, so the only user-visible case is someone who had it switched on;
+ * worst case if this fails is one checkbox to re-tick.
+ */
+export async function migrateSettings() {
+    if (!game.user.isGM) return { migrated: false, reason: "not GM" };
+    if (game.settings.get(MODULE_ID, MIGRATION_KEY) >= MIGRATION_VERSION) {
+        return { migrated: false, reason: "already migrated" };
+    }
+
+    const legacy = readLegacySetting(LEGACY_SETTING_ID);
+    let migrated = false;
+    if (legacy !== undefined && !!legacy !== !!game.settings.get(MODULE_ID, SETTING_KEY)) {
+        await game.settings.set(MODULE_ID, SETTING_KEY, !!legacy);
+        migrated = true;
+        console.log(`AURA DISTRIBUTOR | migrated ${LEGACY_SETTING_ID} = ${!!legacy} to ${MODULE_ID}.${SETTING_KEY}`);
+    }
+    await game.settings.set(MODULE_ID, MIGRATION_KEY, MIGRATION_VERSION);
+    return { migrated, value: legacy };
+}
+
+// Read a persisted world setting whose key nobody registers any more. Returns undefined if the
+// store is shaped differently than expected on this build — a failed migration must not stop
+// the module from loading.
+function readLegacySetting(id) {
+    try {
+        const store = game.settings.storage?.get("world");
+        const rec = store?.getSetting?.(id) ?? store?.find?.(s => s.key === id);
+        if (!rec) return undefined;
+        const raw = rec.value;
+        return typeof raw === "string" ? JSON.parse(raw) : raw;
+    } catch (e) {
+        adError("could not read the legacy setting", id, e);
+        return undefined;
+    }
 }
 
 function leanCopies() {
-    try { return !!game.settings.get(settingNamespace(), SETTING_KEY); }
+    try { return !!game.settings.get(MODULE_ID, SETTING_KEY); }
     catch (e) { return false; }
 }
 
@@ -134,18 +193,6 @@ async function reconcileIdle() {
 
 // Centralized GM-side action handler so both local-GM calls and socket messages reuse the same logic
 async function handleGmAuraAction(action, data) {
-    // NEW ACTION: NOTIFY GM
-    if (action === "notifyGM") {
-        ui.notifications.info(data.message);
-
-        await ChatMessage.create({
-            content: data.message,
-            whisper: ChatMessage.getWhisperRecipients("GM"),
-            speaker: { alias: "Aura Engine" }
-        });
-        return;
-    }
-
     // Resolve the operative actor. For UNLINKED tokens the granted copies live on the
     // token's synthetic ActorDelta actor, which shares the BASE actor's id — so
     // game.actors.get(actorId) returns the wrong (base) actor and deletes fail with
@@ -682,7 +729,7 @@ export async function request(action, data) {
     }
 
     if (!game.user.isGM && gmOnline) {
-        game.socket.emit(socketChannel(), { [SOCKET_NS]: { action, data: payload, fromUserId: game.user.id } });
+        game.socket.emit(SOCKET_CHANNEL, { action, data: payload, fromUserId: game.user.id });
     }
     return { ok: true };
 }
@@ -693,20 +740,19 @@ export async function request(action, data) {
 let _socketHandler = null;
 function startSocketListener() {
     if (!game.user.isGM || _socketHandler) return;
-    adConsole("Registering GM socket handler on", socketChannel(), "namespace", SOCKET_NS);
-    _socketHandler = async (payload) => {
-        const msg = payload?.[SOCKET_NS];
+    adConsole("Registering GM socket handler on", SOCKET_CHANNEL);
+    _socketHandler = async (msg) => {
         if (!msg?.action) return;
         const { action, data, fromUserId } = msg;
         const fromName = game.users.get(fromUserId)?.name ?? fromUserId ?? "unknown";
         adConsole("GM socket received action:", action, "from", fromName, data);
         await handleGmAuraAction(action, data || {});
     };
-    game.socket.on(socketChannel(), _socketHandler);
+    game.socket.on(SOCKET_CHANNEL, _socketHandler);
 }
 function stopSocketListener() {
     if (!_socketHandler) return;
-    try { game.socket.off(socketChannel(), _socketHandler); } catch (e) { /* never registered */ }
+    try { game.socket.off(SOCKET_CHANNEL, _socketHandler); } catch (e) { /* never registered */ }
     _socketHandler = null;
 }
 
@@ -1041,7 +1087,7 @@ export const ensureCounter = (hostBuff) => ensureHostCounterForOnlyOthers(hostBu
 /** Flip the lean-copies world setting. The setting's onChange triggers the rebuild. */
 export async function setLeanCopies(value) {
     if (!game.user.isGM) { ui.notifications?.warn("Only a GM can change this setting."); return false; }
-    await game.settings.set(settingNamespace(), SETTING_KEY, !!value);
+    await game.settings.set(MODULE_ID, SETTING_KEY, !!value);
     return !!value;
 }
 export const getLeanCopies = () => leanCopies();
@@ -1055,7 +1101,7 @@ export async function scheduleChanged(data = {}) {
         return { ok: true };
     } else {
         adConsole("scheduleChanged invoked on non-GM; emitting to GM via socket.", data);
-        game.socket.emit(socketChannel(), { [SOCKET_NS]: { action: "scheduleChanged", data, fromUserId: game.user.id } });
+        game.socket.emit(SOCKET_CHANNEL, { action: "scheduleChanged", data, fromUserId: game.user.id });
         return { ok: true };
     }
 }
