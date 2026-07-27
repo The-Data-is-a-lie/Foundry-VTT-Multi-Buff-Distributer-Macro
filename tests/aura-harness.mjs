@@ -1,6 +1,6 @@
-// Headless regression harness for aura-distributor.js
-// Mocks the Foundry VTT globals the macro depends on (game/canvas/Hooks/etc.),
-// loads the REAL macro source in a vm sandbox, then drives the scenarios that
+// Headless regression harness for scripts/aura-engine.js
+// Mocks the Foundry VTT globals the engine depends on (game/canvas/Hooks/etc.),
+// loads the REAL engine source in a vm sandbox, then drives the scenarios that
 // were duplicating buffs / breaking onlyOthers and asserts on the results.
 //
 // Run:  node tests/aura-harness.mjs
@@ -10,7 +10,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SRC = readFileSync(path.join(__dirname, "..", "aura-distributor.js"), "utf8");
+const SRC = readFileSync(path.join(__dirname, "..", "scripts", "aura-engine.js"), "utf8");
 const SCOPE = "world";
 
 // ---------- tiny test framework ----------

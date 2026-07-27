@@ -1,7 +1,7 @@
-// Performance harness for aura-distributor.js
+// Performance harness for scripts/aura-engine.js
 //
 // Companion to aura-harness.mjs: that one asserts CORRECTNESS, this one asserts COST.
-// It loads the REAL macro source in the same kind of vm sandbox, but every expensive
+// It loads the REAL engine source in the same kind of vm sandbox, but every expensive
 // operation the engine performs is counted:
 //
 //   * createEmbeddedDocuments / deleteEmbeddedDocuments  -> DB writes (each one triggers a
@@ -22,7 +22,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SRC = readFileSync(path.join(__dirname, "..", "aura-distributor.js"), "utf8");
+const SRC = readFileSync(path.join(__dirname, "..", "scripts", "aura-engine.js"), "utf8");
 const SCOPE = "world";
 const BASELINE_ONLY = process.argv.includes("--baseline");
 
