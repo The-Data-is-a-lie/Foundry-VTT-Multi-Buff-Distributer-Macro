@@ -9,6 +9,7 @@
 // test harnesses without a vm sandbox.
 
 import * as engine from "./reconciler.js";
+import { openPicker } from "./picker.js";
 
 export const MODULE_ID = engine.MODULE_ID;
 
@@ -25,18 +26,21 @@ Hooks.once("ready", async () => {
     // canvas and starts the audit timer. Idempotent, and undone by engine.deactivate().
     engine.activate();
 
-    publishLegacyApi();
-
     // GM-only and once per world. A failure here must not stop the module loading, so it is
     // reported rather than thrown.
     try { await engine.migrateSettings(); }
     catch (e) { console.warn("AURA DISTRIBUTOR | settings migration failed", e); }
+
+    warnAboutStaleMacros();
 
     console.log(`AURA DISTRIBUTOR | active (${engine.tuningSummary()}).`);
 });
 
 // The module's public surface: game.modules.get("pf1-aura-distributor").api
 const api = {
+    // The picker
+    openPicker,
+
     // Reading buff metadata
     getAuraRange: engine.getAuraRange,
     isItemActive: engine.isBuffActive,
@@ -62,32 +66,41 @@ const api = {
     activate: engine.activate,
     deactivate: engine.deactivate,
 
-    // GM-side execution. Step 5 replaces this with a real request/response broker.
+    // Ask a GM client to perform one of the broker's four intents
     request: engine.request,
     servesRequests: engine.servesRequests,
 };
 
-// TRANSITIONAL — deleted in the step that brings the picker into the module.
-//
-// The picker is still a pasted macro and reaches the engine through the globals the macro
-// version published. Nothing outside this repo references either name (verified by grep across
-// pf1-conditional-applier, pf1-buff-bundles and Foundry_VTT_Pf_1e_Handy_Macros), so these exist
-// purely to keep a hotbar picker working across the conversion. They never ship in v1.0.0.
-function publishLegacyApi() {
-    game.pf1LinkedBuffs = game.pf1LinkedBuffs || {};
-    game.pf1LinkedBuffs.gmExec = { request: engine.request };
-    game.pf1LinkedBuffs.aura = {
-        getAuraRange: engine.getAuraRange,
-        isItemActive: engine.isBuffActive,
-        idle: engine.idle,
-        auditTick: engine.tick,
-        forceReconcile: engine.force,
-        cleanupOrphans: engine.sweepOrphans,
-        rebuildGrantedCopies: engine.rebuildGrantedCopies,
-        setLeanCopies: engine.setLeanCopies,
-        getLeanCopies: engine.getLeanCopies,
-        scheduleChanged: engine.scheduleChanged,
-        stats: engine.stats,
-    };
-    game.pf1AuraEngineActiveV18 = true;
+/**
+ * Two engines running at once means duplicated counters and duplicated writes, and it is the
+ * most likely thing to go wrong right after the conversion — somebody still has the old
+ * AURA DISTRIBUTOR macro on their hotbar and runs it out of habit.
+ *
+ * GM only, once, and it NEVER auto-deletes anything: those are the user's own documents, and a
+ * module quietly removing macros it did not create would be worse than the duplicate writes.
+ */
+function warnAboutStaleMacros() {
+    if (!game.user.isGM) return;
+
+    // Nothing in this module sets it any more, so a truthy value means the old engine macro has
+    // been run in this session.
+    if (game.pf1AuraEngineActiveV18) {
+        ui.notifications.error(
+            "Aura Distributor: the OLD engine macro is also running in this session. "
+            + "It duplicates every counter and every write. Reload the client, then delete the macro."
+        );
+    }
+
+    const stale = (game.macros?.contents ?? []).filter(m =>
+        typeof m.command === "string" &&
+        (m.command.includes("AURA DISTRIBUTOR") || m.command.includes("pf1AuraEngineActiveV18")));
+    if (!stale.length) return;
+
+    const names = stale.map(m => `"${m.name}"`).join(", ");
+    console.warn(`AURA DISTRIBUTOR | ${stale.length} leftover macro(s) found: ${names}`);
+    ui.notifications.warn(
+        `Aura Distributor: ${stale.length} leftover script macro(s) still contain the old engine `
+        + `(${names}). Running one alongside the module duplicates every write — delete them when convenient.`,
+        { permanent: true }
+    );
 }

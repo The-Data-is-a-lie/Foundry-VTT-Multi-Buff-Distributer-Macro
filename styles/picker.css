@@ -1,0 +1,101 @@
+/* =====================================================
+   Aura Distributor — recipient picker
+   =====================================================
+
+   Every rule is scoped under .pf1-aura-picker. As an inline <style> block inside a macro's
+   dialog these leaked into the whole application: a bare `select { width: 100% }` was being
+   applied to every <select> in every Foundry window for as long as the dialog had ever been
+   opened. A module's stylesheet is loaded for the entire session, so scoping is not optional. */
+
+.pf1-aura-picker { min-height: 460px; display: flex; flex-direction: column; gap: 10px; }
+
+.pf1-aura-picker .panel {
+  border: 1px solid var(--color-border-light-primary);
+  padding: 10px;
+  border-radius: 10px;
+}
+
+.pf1-aura-picker .muted { opacity: .75; font-size: 0.9em; }
+
+.pf1-aura-picker .grid3 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 12px;
+  align-items: start;
+}
+
+.pf1-aura-picker .sectionTitle {
+  font-weight: 600;
+  margin-bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.pf1-aura-picker .pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  opacity: .85;
+  font-size: 0.85em;
+}
+
+.pf1-aura-picker .scroll { max-height: 240px; overflow: auto; padding-right: 6px; }
+
+.pf1-aura-picker .row {
+  padding: 7px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pf1-aura-picker .row:hover { background: rgba(255, 255, 255, 0.06); }
+.pf1-aura-picker .row.sel {
+  background: rgba(255, 255, 255, 0.14);
+  outline: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.pf1-aura-picker .btnRow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.pf1-aura-picker .btnRow button { flex: 1; }
+
+.pf1-aura-picker .toggleScroll { max-height: 480px; overflow: auto; padding-right: 6px; }
+
+.pf1-aura-picker .tog {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 6px;
+  border-radius: 8px;
+}
+.pf1-aura-picker .tog:hover { background: rgba(255, 255, 255, 0.05); }
+
+.pf1-aura-picker .badgeRow { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.pf1-aura-picker .badge {
+  font-size: 0.72em;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  opacity: 0.9;
+  white-space: nowrap;
+}
+.pf1-aura-picker .badge.off { opacity: 0.35; }
+
+.pf1-aura-picker .selectLine { display: flex; gap: 8px; align-items: center; }
+.pf1-aura-picker select { width: 100%; }
+
+.pf1-aura-picker .footerBar {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  padding: 10px;
+  border: 1px solid var(--color-border-light-primary);
+  border-radius: 10px;
+}
+.pf1-aura-picker .footerBar button { min-width: 160px; }
+
+@media (min-height: 700px) {
+  .pf1-aura-picker .scroll { max-height: 320px; }
+  .pf1-aura-picker .toggleScroll { max-height: 620px; }
+}

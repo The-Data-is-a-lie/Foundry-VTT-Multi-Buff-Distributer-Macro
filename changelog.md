@@ -40,7 +40,16 @@ entries for the person using the module, not for the diff.
 
 ### Removed
 
+- Both script macros. The engine and the picker are part of the module now — delete your old
+  `AURA DISTRIBUTOR` and `MULT-BUFF PICKER` macros. A GM is warned on load if any are still
+  present; nothing is ever deleted for you.
 - The `notifyGM` socket action. It had no caller.
+
+### Fixed (styling)
+
+- The picker's stylesheet no longer leaks. Its rules were an inline `<style>` block including a
+  bare `select { width: 100% }`, which applied to every `<select>` in every Foundry window for
+  the rest of the session once the dialog had been opened.
 
 ### Removed
 
