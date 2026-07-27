@@ -109,48 +109,59 @@ function arraysEqualAsSet(a, b) {
   return true;
 }
 
+// Returns the number of things that failed, so the caller can say what actually happened
+// instead of announcing "Save complete." either way.
 async function saveSchedulesVerified() {
+  let failures = 0;
+
   for (let b of hostBuffs) {
     let eligibleIds = Array.from(stagedByBuffId.get(b.id) || new Set());
 
-    let res = await game.pf1LinkedBuffs.gmExec.request("setSchedule", {
-      hostActorId: hostActor.id,
-      buffId: b.id,
-      eligibleIds
-    });
-
-    if (!res?.ok) {
-      ui.notifications.error(`FAILED saving schedule for "${b.name}": ${res?.error ?? "unknown error"}`);
+    // setSchedule resolves with the schedule AS READ BACK by the GM that wrote it. That is what
+    // makes verification identical for every user: this used to be guarded by `if
+    // (game.user.isGM)`, with a comment conceding that a player's immediate readback "will often
+    // see stale data" — so for a player, the branch that checked the save simply did not run.
+    let readBack;
+    try {
+      readBack = await game.pf1LinkedBuffs.gmExec.request("setSchedule", {
+        hostActorId: hostActor.id,
+        buffId: b.id,
+        eligibleIds
+      });
+    } catch (e) {
+      failures++;
+      ui.notifications.error(`FAILED saving schedule for "${b.name}": ${e?.message ?? e}`);
       continue;
     }
 
-    // For GMs, we can synchronously verify persistence via getFlag.
-    // For players, the actual flag write happens asynchronously on a GM client
-    // via socket, so an immediate readback on the player will often see stale data.
-    if (game.user.isGM) {
-      let freshActor = game.actors.get(hostActor.id);
-      let freshBuff = freshActor?.items?.get(b.id);
-      let readBack = Array.isArray(await freshBuff?.getFlag(TA_SCOPE, "eligibleActors"))
-        ? await freshBuff.getFlag(TA_SCOPE, "eligibleActors")
-        : [];
-
-      if (!arraysEqualAsSet(readBack, eligibleIds)) {
-        ui.notifications.error(`Schedule did NOT persist on "${b.name}". Saved=${eligibleIds.length}, ReadBack=${readBack.length}.`);
-      }
+    if (!arraysEqualAsSet(readBack ?? [], eligibleIds)) {
+      failures++;
+      ui.notifications.error(`Schedule did NOT persist on "${b.name}". Saved=${eligibleIds.length}, ReadBack=${(readBack ?? []).length}.`);
     }
   }
 
   for (let { buffName, actorId } of removedPairs) {
-    await game.pf1LinkedBuffs.gmExec.request("unschedule", {
-      hostActorId: hostActor.id,
-      buffName,
-      actorId
-    });
+    try {
+      await game.pf1LinkedBuffs.gmExec.request("unschedule", {
+        hostActorId: hostActor.id,
+        buffName,
+        actorId
+      });
+    } catch (e) {
+      failures++;
+      ui.notifications.error(`FAILED removing "${buffName}" from ${actorName(actorId)}: ${e?.message ?? e}`);
+    }
   }
   removedPairs.length = 0;
 
-  let res2 = await game.pf1LinkedBuffs.aura.scheduleChanged({ hostTokenId: hostToken.id });
-  if (!res2?.ok) ui.notifications.error(`Apply failed: ${res2?.error ?? "unknown error"}`);
+  try {
+    await game.pf1LinkedBuffs.aura.scheduleChanged({ hostTokenId: hostToken.id });
+  } catch (e) {
+    failures++;
+    ui.notifications.error(`Apply failed: ${e?.message ?? e}`);
+  }
+
+  return failures;
 }
 
 // ---------------- DIALOG (same UI as your v26; only save logic changed) ----------------
@@ -516,11 +527,17 @@ let dlg = new Dialog({
       $saveStayBtn.prop("disabled", true);
       $saveCloseBtn.prop("disabled", true);
       try {
-        await saveSchedulesVerified();
-        setDirty(false);
+        const failures = await saveSchedulesVerified();
         renderAll(true, state);
-        ui.notifications.info("Save complete.");
-        if (closeAfter) dlg.close();
+        if (failures) {
+          // Leave it dirty and open: there is unsaved intent still sitting in the dialog, and
+          // closing on a failure is how a distribution goes missing without anyone noticing.
+          ui.notifications.warn(`Save finished with ${failures} problem(s) — see the errors above.`);
+        } else {
+          setDirty(false);
+          ui.notifications.info("Save complete.");
+          if (closeAfter) dlg.close();
+        }
       } finally {
         try { $saveStayBtn.prop("disabled", false); $saveCloseBtn.prop("disabled", false); } catch (e) {}
       }

@@ -29,6 +29,15 @@ entries for the person using the module, not for the diff.
   count, whether a reconcile is queued and whether the audit loop is running.
 - A public API on `game.modules.get("pf1-aura-distributor").api`.
 
+### Fixed
+
+- Saving a schedule as a **player** now reports a real success or a real failure. It previously
+  always claimed success — the check that verified the save had actually persisted only ran for
+  GMs, and with no GM connected nothing happened at all while the picker still said "Save
+  complete."
+- With more than one GM logged in, a player's request is now performed by exactly one of them
+  instead of by every GM at once.
+
 ### Removed
 
 - The `notifyGM` socket action. It had no caller.
