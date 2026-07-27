@@ -103,7 +103,7 @@ export function createBroker({ channel, handlers, timeoutMs = 10_000 }) {
             const result = await handler(msg.data ?? {}, { from: msg.from, local: false });
             reply(true, { result });
         } catch (e) {
-            console.warn(`AURA DISTRIBUTOR | broker action "${msg.action}" failed`, e);
+            console.warn(`BUFF DISTRIBUTOR | broker action "${msg.action}" failed`, e);
             // Error objects do not survive the socket, so send the two fields that matter.
             reply(false, { error: { name: e?.name ?? "Error", message: e?.message ?? String(e) } });
         }

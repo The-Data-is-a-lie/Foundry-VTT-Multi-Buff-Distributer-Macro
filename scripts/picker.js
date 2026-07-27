@@ -9,7 +9,7 @@
 //   * the "AURA DISTRIBUTOR is not running, run it first" precondition — the engine is now part
 //     of the same module and cannot be absent;
 //   * the inline <style> block, which leaked unscoped selectors (a bare `select {width:100%}`)
-//     into every Foundry window; it is styles/picker.css now, scoped to .pf1-aura-picker;
+//     into every Foundry window; it is styles/picker.css now, scoped to .pf1-buff-picker;
 //   * top-level `return`s, which are only legal inside the function wrapper Foundry runs a macro
 //     in.
 
@@ -231,10 +231,10 @@ export async function openPicker(hostToken = null) {
   let restoreUIState = () => {};
 
   let dlg = new Dialog({
-    title: `Aura Distributor — ${hostActor.name}`,
+    title: `Buff Distributor — ${hostActor.name}`,
     content: `
     <form>
-      <div class="pf1-aura-picker">
+      <div class="pf1-buff-picker">
         <div class="panel">
           <div class="sectionTitle"><span>Select Recipients</span><span class="pill">targets auto-add</span></div>
 

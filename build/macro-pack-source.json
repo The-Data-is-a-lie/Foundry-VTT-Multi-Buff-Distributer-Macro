@@ -1,11 +1,11 @@
 [
   {
-    "_id": "pf1adOpenPicker1",
+    "_id": "pf1bdOpenPicker1",
     "name": "Distribute Aura Buffs",
     "type": "script",
     "img": "icons/magic/light/explosion-star-glow-blue.webp",
     "scope": "global",
-    "command": "game.modules.get(\"pf1-aura-distributor\").api.openPicker();",
+    "command": "game.modules.get(\"pf1-buff-distributor\").api.openPicker();",
     "author": null,
     "folder": null,
     "sort": 0,

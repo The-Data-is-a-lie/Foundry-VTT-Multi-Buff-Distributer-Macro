@@ -22,9 +22,9 @@
 // The log helpers live here, in the lowest-level file, so `DEBUG` has exactly one definition
 // rather than one per file that wants to trace.
 export const DEBUG = false;
-export function adConsole(...args) { if (DEBUG) console.log("AURA DISTRIBUTOR |", ...args); }
+export function adConsole(...args) { if (DEBUG) console.log("BUFF DISTRIBUTOR |", ...args); }
 /** Errors always surface, regardless of DEBUG. */
-export function adError(...args) { console.warn("AURA DISTRIBUTOR |", ...args); }
+export function adError(...args) { console.warn("BUFF DISTRIBUTOR |", ...args); }
 
 // ---- Flags ---------------------------------------------------------------------------------
 // Scope "world" is PERMANENT. See the note in reconciler.js: migrating would mean walking every

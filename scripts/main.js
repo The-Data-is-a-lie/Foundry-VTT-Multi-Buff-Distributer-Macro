@@ -1,5 +1,5 @@
 // =====================================================
-// PF1 AURA DISTRIBUTOR — module entry point
+// PF1 BUFF DISTRIBUTOR — module entry point
 // =====================================================
 //
 // This file owns *when* things happen; every other file owns *what* happens. It is the only
@@ -20,7 +20,7 @@ Hooks.once("init", () => {
     // Where the sheet button may appear. World-scoped: the GM decides for the whole table.
     // Registered here so it exists before the first sheet renders and reads it.
     game.settings.register(MODULE_ID, "showSheetButton", {
-        name: "Aura Distributor: button in the sheet header",
+        name: "Buff Distributor: button in the sheet header",
         hint: "Show an Auras button in the actor sheet's title bar.",
         scope: "world", config: true, type: Boolean, default: true, onChange: rerenderActorSheets,
     });
@@ -39,7 +39,7 @@ Hooks.once("init", () => {
             type: class { render() { openOverview(); return this; } },
         });
     } catch (e) {
-        console.warn("AURA DISTRIBUTOR | could not register the schedules settings menu", e);
+        console.warn("BUFF DISTRIBUTOR | could not register the schedules settings menu", e);
     }
 
     // ---- Entry points. All four end up at the same api.openPicker(token). ----
@@ -74,14 +74,14 @@ Hooks.once("ready", async () => {
     // GM-only and once per world. A failure here must not stop the module loading, so it is
     // reported rather than thrown.
     try { await engine.migrateSettings(); }
-    catch (e) { console.warn("AURA DISTRIBUTOR | settings migration failed", e); }
+    catch (e) { console.warn("BUFF DISTRIBUTOR | settings migration failed", e); }
 
     warnAboutStaleMacros();
 
-    console.log(`AURA DISTRIBUTOR | active (${engine.tuningSummary()}).`);
+    console.log(`BUFF DISTRIBUTOR | active (${engine.tuningSummary()}).`);
 });
 
-// The module's public surface: game.modules.get("pf1-aura-distributor").api
+// The module's public surface: game.modules.get("pf1-buff-distributor").api
 const api = {
     // The picker, and the world-wide view of what it has scheduled
     openPicker,
@@ -131,7 +131,7 @@ const api = {
 //   Keybinding  — whatever is controlled.
 //   Macro       — same as the keybinding.
 
-const BUTTON_CLASS = "pf1-aura-distributor-btn";
+const BUTTON_CLASS = "pf1-buff-distributor-btn";
 const TIP = "Choose who this character's aura buffs are distributed to.";
 
 const showSheetButton = () => {
@@ -228,7 +228,7 @@ function onRenderActorSheet(app) {
         const title = header.querySelector(".window-title");
         if (title) title.after(btn); else header.prepend(btn);
     } catch (err) {
-        console.error("AURA DISTRIBUTOR | sheet button error:", err);
+        console.error("BUFF DISTRIBUTOR | sheet button error:", err);
     }
 }
 
@@ -255,7 +255,7 @@ function onRenderTokenHUD(hud, html) {
         });
         col.appendChild(btn);
     } catch (err) {
-        console.error("AURA DISTRIBUTOR | token HUD button error:", err);
+        console.error("BUFF DISTRIBUTOR | token HUD button error:", err);
     }
 }
 
@@ -274,20 +274,24 @@ function warnAboutStaleMacros() {
     // been run in this session.
     if (game.pf1AuraEngineActiveV18) {
         ui.notifications.error(
-            "Aura Distributor: the OLD engine macro is also running in this session. "
+            "Buff Distributor: the OLD engine macro is also running in this session. "
             + "It duplicates every counter and every write. Reload the client, then delete the macro."
         );
     }
 
+    // These two literals are the OLD macro's own text and must NOT be renamed along with this
+    // module. The banner it printed was "AURA DISTRIBUTOR" and the global it set was
+    // pf1AuraEngineActiveV18; changing either string here would quietly stop the scan finding
+    // anything, which is the single case it exists for.
     const stale = (game.macros?.contents ?? []).filter(m =>
         typeof m.command === "string" &&
         (m.command.includes("AURA DISTRIBUTOR") || m.command.includes("pf1AuraEngineActiveV18")));
     if (!stale.length) return;
 
     const names = stale.map(m => `"${m.name}"`).join(", ");
-    console.warn(`AURA DISTRIBUTOR | ${stale.length} leftover macro(s) found: ${names}`);
+    console.warn(`BUFF DISTRIBUTOR | ${stale.length} leftover macro(s) found: ${names}`);
     ui.notifications.warn(
-        `Aura Distributor: ${stale.length} leftover script macro(s) still contain the old engine `
+        `Buff Distributor: ${stale.length} leftover script macro(s) still contain the old engine `
         + `(${names}). Running one alongside the module duplicates every write — delete them when convenient.`,
         { permanent: true }
     );

@@ -24,7 +24,7 @@ async function rejectsWith(name, promise, msg) {
   catch (e) { assert(e.name === name, `${msg} (got ${e.name}: ${e.message})`); }
 }
 
-const CHANNEL = "module.pf1-aura-distributor";
+const CHANNEL = "module.pf1-buff-distributor";
 
 // ---------- a socket bus two clients can share ----------
 function makeBus() {

@@ -1,8 +1,8 @@
 {
-  "name": "pf1-aura-distributor",
+  "name": "pf1-buff-distributor",
   "version": "1.0.0",
   "private": true,
-  "description": "Dev tooling for the pf1-aura-distributor Foundry module. Nothing here ships: the module itself is plain ESM that Foundry loads directly.",
+  "description": "Dev tooling for the pf1-buff-distributor Foundry module. Nothing here ships: the module itself is plain ESM that Foundry loads directly.",
   "type": "module",
   "scripts": {
     "test": "node tests/unit-harness.mjs && node tests/broker-harness.mjs && node tests/picker-harness.mjs && node tests/aura-harness.mjs && node tests/manifest-harness.mjs",

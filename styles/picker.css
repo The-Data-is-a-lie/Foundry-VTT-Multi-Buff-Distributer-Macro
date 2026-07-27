@@ -1,30 +1,30 @@
 /* =====================================================
-   Aura Distributor — recipient picker
+   Buff Distributor — recipient picker
    =====================================================
 
-   Every rule is scoped under .pf1-aura-picker. As an inline <style> block inside a macro's
+   Every rule is scoped under .pf1-buff-picker. As an inline <style> block inside a macro's
    dialog these leaked into the whole application: a bare `select { width: 100% }` was being
    applied to every <select> in every Foundry window for as long as the dialog had ever been
    opened. A module's stylesheet is loaded for the entire session, so scoping is not optional. */
 
-.pf1-aura-picker { min-height: 460px; display: flex; flex-direction: column; gap: 10px; }
+.pf1-buff-picker { min-height: 460px; display: flex; flex-direction: column; gap: 10px; }
 
-.pf1-aura-picker .panel {
+.pf1-buff-picker .panel {
   border: 1px solid var(--color-border-light-primary);
   padding: 10px;
   border-radius: 10px;
 }
 
-.pf1-aura-picker .muted { opacity: .75; font-size: 0.9em; }
+.pf1-buff-picker .muted { opacity: .75; font-size: 0.9em; }
 
-.pf1-aura-picker .grid3 {
+.pf1-buff-picker .grid3 {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr;
   gap: 12px;
   align-items: start;
 }
 
-.pf1-aura-picker .sectionTitle {
+.pf1-buff-picker .sectionTitle {
   font-weight: 600;
   margin-bottom: 8px;
   display: flex;
@@ -32,7 +32,7 @@
   align-items: center;
 }
 
-.pf1-aura-picker .pill {
+.pf1-buff-picker .pill {
   display: inline-block;
   padding: 2px 8px;
   border-radius: 999px;
@@ -41,9 +41,9 @@
   font-size: 0.85em;
 }
 
-.pf1-aura-picker .scroll { max-height: 240px; overflow: auto; padding-right: 6px; }
+.pf1-buff-picker .scroll { max-height: 240px; overflow: auto; padding-right: 6px; }
 
-.pf1-aura-picker .row {
+.pf1-buff-picker .row {
   padding: 7px 8px;
   border-radius: 8px;
   cursor: pointer;
@@ -51,21 +51,21 @@
   justify-content: space-between;
   gap: 8px;
 }
-.pf1-aura-picker .row:hover { background: rgba(255, 255, 255, 0.06); }
-.pf1-aura-picker .row.sel {
+.pf1-buff-picker .row:hover { background: rgba(255, 255, 255, 0.06); }
+.pf1-buff-picker .row.sel {
   background: rgba(255, 255, 255, 0.14);
   outline: 1px solid rgba(255, 255, 255, 0.18);
 }
 
-.pf1-aura-picker .btnRow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.pf1-aura-picker .btnRow button { flex: 1; }
+.pf1-buff-picker .btnRow { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.pf1-buff-picker .btnRow button { flex: 1; }
 
-.pf1-aura-picker .toggleScroll { max-height: 480px; overflow: auto; padding-right: 6px; }
+.pf1-buff-picker .toggleScroll { max-height: 480px; overflow: auto; padding-right: 6px; }
 
 /* Tag chips. Each one is a filter over the buff list below — never over the SCHEDULED section,
    which ignores them by design. */
-.pf1-aura-picker .chipRow { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
-.pf1-aura-picker .chip {
+.pf1-buff-picker .chipRow { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.pf1-buff-picker .chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -80,23 +80,23 @@
   cursor: pointer;
   font-size: 0.85em;
 }
-.pf1-aura-picker .chip:hover { opacity: 0.85; }
-.pf1-aura-picker .chip.on {
+.pf1-buff-picker .chip:hover { opacity: 0.85; }
+.pf1-buff-picker .chip.on {
   opacity: 1;
   background: rgba(255, 255, 255, 0.16);
   border-color: rgba(255, 255, 255, 0.45);
 }
-.pf1-aura-picker .chipCount { opacity: 0.6; font-size: 0.9em; }
+.pf1-buff-picker .chipCount { opacity: 0.6; font-size: 0.9em; }
 /* A dot means "something in this tag is live right now". */
-.pf1-aura-picker .chipDot {
+.pf1-buff-picker .chipDot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: #6cd06c;
 }
 
-.pf1-aura-picker .buffSection + .buffSection { margin-top: 10px; }
-.pf1-aura-picker .buffSectionTitle {
+.pf1-buff-picker .buffSection + .buffSection { margin-top: 10px; }
+.pf1-buff-picker .buffSectionTitle {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -109,17 +109,17 @@
   margin-bottom: 4px;
 }
 
-.pf1-aura-picker .tog {
+.pf1-buff-picker .tog {
   display: flex;
   gap: 10px;
   align-items: flex-start;
   padding: 8px 6px;
   border-radius: 8px;
 }
-.pf1-aura-picker .tog:hover { background: rgba(255, 255, 255, 0.05); }
+.pf1-buff-picker .tog:hover { background: rgba(255, 255, 255, 0.05); }
 
-.pf1-aura-picker .badgeRow { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
-.pf1-aura-picker .badge {
+.pf1-buff-picker .badgeRow { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.pf1-buff-picker .badge {
   font-size: 0.72em;
   padding: 2px 6px;
   border-radius: 999px;
@@ -127,12 +127,12 @@
   opacity: 0.9;
   white-space: nowrap;
 }
-.pf1-aura-picker .badge.off { opacity: 0.35; }
+.pf1-buff-picker .badge.off { opacity: 0.35; }
 
-.pf1-aura-picker .selectLine { display: flex; gap: 8px; align-items: center; }
-.pf1-aura-picker select { width: 100%; }
+.pf1-buff-picker .selectLine { display: flex; gap: 8px; align-items: center; }
+.pf1-buff-picker select { width: 100%; }
 
-.pf1-aura-picker .footerBar {
+.pf1-buff-picker .footerBar {
   display: flex;
   gap: 10px;
   justify-content: flex-end;
@@ -140,29 +140,29 @@
   border: 1px solid var(--color-border-light-primary);
   border-radius: 10px;
 }
-.pf1-aura-picker .footerBar button { min-width: 160px; }
+.pf1-buff-picker .footerBar button { min-width: 160px; }
 
 @media (min-height: 700px) {
-  .pf1-aura-picker .scroll { max-height: 320px; }
-  .pf1-aura-picker .toggleScroll { max-height: 620px; }
+  .pf1-buff-picker .scroll { max-height: 320px; }
+  .pf1-buff-picker .toggleScroll { max-height: 620px; }
 }
 
 /* ---- Live schedules overview ---- */
-.pf1-aura-overview table { width: 100%; border-collapse: collapse; font-size: 0.95em; }
-.pf1-aura-overview th,
-.pf1-aura-overview td {
+.pf1-buff-overview table { width: 100%; border-collapse: collapse; font-size: 0.95em; }
+.pf1-buff-overview th,
+.pf1-buff-overview td {
   text-align: left;
   padding: 5px 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
   vertical-align: top;
 }
-.pf1-aura-overview th {
+.pf1-buff-overview th {
   font-size: 0.78em;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   opacity: 0.7;
 }
-.pf1-aura-overview .num { text-align: right; white-space: nowrap; }
-.pf1-aura-overview .muted { opacity: .75; font-size: 0.85em; }
-.pf1-aura-overview .summary { margin-top: 8px; }
-.pf1-aura-overview .revokeBtn { width: auto; line-height: 1.4; padding: 0 8px; }
+.pf1-buff-overview .num { text-align: right; white-space: nowrap; }
+.pf1-buff-overview .muted { opacity: .75; font-size: 0.85em; }
+.pf1-buff-overview .summary { margin-top: 8px; }
+.pf1-buff-overview .revokeBtn { width: auto; line-height: 1.4; padding: 0 8px; }

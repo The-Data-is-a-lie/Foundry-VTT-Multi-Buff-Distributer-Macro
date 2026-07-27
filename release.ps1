@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-    release.ps1 - cut and publish a new version of the pf1-aura-distributor Foundry module.
+    release.ps1 - cut and publish a new version of the pf1-buff-distributor Foundry module.
 
     One command does the whole release: bump module.json, roll the changelog, rebuild the
     distributable zip from source, commit + tag, push to GitHub (main + tag), create a GitHub
@@ -46,7 +46,7 @@ $PSNativeCommandUseErrorActionPreference = $false   # we check $LASTEXITCODE our
 # Unlike the generator repo, the module IS the repo root here -- the zip is staged into a folder
 # named after the module so the archive still unpacks as modules/<id>/.
 $Root           = $PSScriptRoot
-$ModName        = 'pf1-aura-distributor'
+$ModName        = 'pf1-buff-distributor'
 $ManifestRel    = 'module.json'
 $ChangelogRel   = 'changelog.md'
 $ManifestPath   = Join-Path $Root 'module.json'
@@ -55,7 +55,7 @@ $ChangelogPath  = Join-Path $Root 'changelog.md'
 # than committed. Keeping it out of git is what stops the repo growing ~500 KB per release forever.
 $ZipPath        = Join-Path $Root "downloads\$ModName.zip"
 $EnvPath        = Join-Path $Root '.env'
-$Repo           = 'The-Data-is-a-lie/pf1-aura-distributor'
+$Repo           = 'The-Data-is-a-lie/pf1-buff-distributor'
 $FoundryId      = $ModName          # already the hyphenated slug Foundry registers
 $RawBase        = "https://raw.githubusercontent.com/$Repo/v$Version"
 $PinnedManifest = "$RawBase/module.json"
@@ -175,7 +175,7 @@ Ok "Rolled to 'Version $Version ($date)'  ($entryCount entries)."
 # ---- 5. rebuild the distributable zip ------------------------------------------------------------
 Step 'Rebuilding the distributable zip (from current source)'
 $zipTarget = if ($DryRun) { Join-Path $env:TEMP "$ModName-v$Version-dryrun.zip" } else { $ZipPath }
-$stageRoot = Join-Path $env:TEMP "pf1ad_stage_$Version"
+$stageRoot = Join-Path $env:TEMP "pf1bd_stage_$Version"
 $stageMod  = Join-Path $stageRoot $ModName
 if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
 New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null

@@ -96,7 +96,7 @@ export function openOverview() {
   const body = () => {
     const { schedules, grantedCopies } = liveSchedules();
     if (!schedules.length) {
-      return `<div class="pf1-aura-overview"><p class="muted">Nothing is being distributed right now.</p></div>`;
+      return `<div class="pf1-buff-overview"><p class="muted">Nothing is being distributed right now.</p></div>`;
     }
 
     const rows = schedules.map((s, i) => `
@@ -114,7 +114,7 @@ export function openOverview() {
     `).join("");
 
     return `
-      <div class="pf1-aura-overview">
+      <div class="pf1-buff-overview">
         <table>
           <thead>
             <tr><th>Host</th><th>Buff</th><th class="num">Range</th><th class="num">Scheduled</th><th class="num">Live</th><th class="num"></th></tr>
@@ -128,7 +128,7 @@ export function openOverview() {
   };
 
   dlg = new Dialog({
-    title: "Aura Distributor — live schedules",
+    title: "Buff Distributor — live schedules",
     content: body(),
     buttons: {
       refresh: { label: "Refresh", callback: () => { openOverview(); return false; } },

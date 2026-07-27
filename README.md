@@ -1,4 +1,4 @@
-# PF1 Aura Distributor
+# PF1 Buff Distributor
 
 A [Foundry VTT](https://foundryvtt.com/) module for [Pathfinder 1e](https://gitlab.com/foundryvtt_pathfinder1e/foundryvtt-pathfinder1e) (`pf1`) that turns a character's buffs into **auras**.
 
@@ -13,7 +13,7 @@ Anyone can put a buff on anyone. There are no ownership checks: a player schedul
 Foundry → **Add-on Modules** → **Install Module** → paste this manifest URL:
 
 ```
-https://raw.githubusercontent.com/The-Data-is-a-lie/pf1-aura-distributor/main/module.json
+https://raw.githubusercontent.com/The-Data-is-a-lie/pf1-buff-distributor/main/module.json
 ```
 
 Then enable it in your world. Every client gets it automatically — there is nothing to paste and nothing to run at the start of a session.
@@ -58,7 +58,7 @@ The buff list is grouped by tag, with the chip matching the host token switched 
 
 ## Seeing everything at once
 
-**Configure Settings → Module Settings → PF1 Aura Distributor → Show live schedules** (GM only) lists every distribution in the world:
+**Configure Settings → Module Settings → PF1 Buff Distributor → Show live schedules** (GM only) lists every distribution in the world:
 
 ```
 HOST            BUFF                    RANGE   SCHEDULED   LIVE
@@ -96,7 +96,7 @@ Cross-character writes go through a designated GM over the module's own socket c
 
 ## API
 
-`game.modules.get("pf1-aura-distributor").api`
+`game.modules.get("pf1-buff-distributor").api`
 
 | Member | Does |
 |---|---|
@@ -124,10 +124,10 @@ scripts/
   aura-buff.js       how control data is encoded on a buff: the description syntax,
                      the flags, the tags. Pure — no game, no canvas
   derive.js          host buff -> granted copy / host counter. Pure
-  gm-broker.js       request/response over module.pf1-aura-distributor
+  gm-broker.js       request/response over module.pf1-buff-distributor
   picker.js          the recipient dialog
   overview.js        the live-schedules panel
-styles/picker.css    scoped under .pf1-aura-picker / .pf1-aura-overview
+styles/picker.css    scoped under .pf1-buff-picker / .pf1-buff-overview
 packs/macros/        the compendium macro (generated: npm run pack:macros)
 build/               the macro packer and its source document
 tests/               headless Node harnesses — see below

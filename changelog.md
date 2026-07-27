@@ -8,7 +8,7 @@ entries for the person using the module, not for the diff.
 
 ### Added
 
-- Packaged as a Foundry module (`pf1-aura-distributor`) instead of two script macros pasted into a
+- Packaged as a Foundry module (`pf1-buff-distributor`) instead of two script macros pasted into a
   world by hand. It auto-loads for every client and updates through a manifest URL.
 - Four ways to open the picker: an **Auras** button on the token HUD, one in the actor sheet's
   title bar (behind a world setting, on by default), a keybinding that ships with no default key,
@@ -20,7 +20,7 @@ entries for the person using the module, not for the diff.
   distribution in the world on one screen — host, buff, range, who is scheduled, and how many
   copies are actually out there — with a revoke button per row. This is the backstop that makes
   "nothing can be distributed without being visible somewhere" true rather than merely intended.
-- A public API on `game.modules.get("pf1-aura-distributor").api`, including `stats()`, which
+- A public API on `game.modules.get("pf1-buff-distributor").api`, including `stats()`, which
   reports the engine's live session state: debounce and position map sizes, host count, whether a
   reconcile is queued, and whether this client is the one serving cross-character writes. Start
   there if a session begins to feel slow.

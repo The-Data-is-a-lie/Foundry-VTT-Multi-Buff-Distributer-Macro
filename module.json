@@ -1,6 +1,6 @@
 {
-  "id": "pf1-aura-distributor",
-  "title": "PF1 Aura Distributor",
+  "id": "pf1-buff-distributor",
+  "title": "PF1 Buff Distributor",
   "description": "Aura buffs for Pathfinder 1e. Mark a buff with an aura range, schedule who it applies to, and the module keeps granted copies in sync as tokens move — with edge hysteresis, a coalesced reconcile queue and a GM-side audit backstop.",
   "version": "1.0.0",
   "author": "TableTopSoftware",
@@ -15,7 +15,7 @@
   "packs": [
     {
       "name": "macros",
-      "label": "Aura Distributor",
+      "label": "Buff Distributor",
       "path": "packs/macros",
       "type": "Macro",
       "system": "pf1",
@@ -32,11 +32,11 @@
     "minimum": "13",
     "verified": "13"
   },
-  "url": "https://github.com/The-Data-is-a-lie/pf1-aura-distributor",
-  "manifest": "https://raw.githubusercontent.com/The-Data-is-a-lie/pf1-aura-distributor/main/module.json",
-  "download": "https://github.com/The-Data-is-a-lie/pf1-aura-distributor/releases/download/v1.0.0/pf1-aura-distributor.zip",
-  "readme": "https://github.com/The-Data-is-a-lie/pf1-aura-distributor/blob/main/README.md",
-  "changelog": "https://github.com/The-Data-is-a-lie/pf1-aura-distributor/blob/main/changelog.md",
-  "license": "https://github.com/The-Data-is-a-lie/pf1-aura-distributor/blob/main/LICENSE",
-  "bugs": "https://github.com/The-Data-is-a-lie/pf1-aura-distributor/issues"
+  "url": "https://github.com/The-Data-is-a-lie/pf1-buff-distributor",
+  "manifest": "https://raw.githubusercontent.com/The-Data-is-a-lie/pf1-buff-distributor/main/module.json",
+  "download": "https://github.com/The-Data-is-a-lie/pf1-buff-distributor/releases/download/v1.0.0/pf1-buff-distributor.zip",
+  "readme": "https://github.com/The-Data-is-a-lie/pf1-buff-distributor/blob/main/README.md",
+  "changelog": "https://github.com/The-Data-is-a-lie/pf1-buff-distributor/blob/main/changelog.md",
+  "license": "https://github.com/The-Data-is-a-lie/pf1-buff-distributor/blob/main/LICENSE",
+  "bugs": "https://github.com/The-Data-is-a-lie/pf1-buff-distributor/issues"
 }

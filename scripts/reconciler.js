@@ -1,5 +1,5 @@
 // =====================================================
-// AURA DISTRIBUTOR — ADD/SUBTRACT ENGINE
+// BUFF DISTRIBUTOR — ADD/SUBTRACT ENGINE
 // Boundary hysteresis + per-pair debounce (no flapping at the aura edge);
 // v13 moveToken hook (instant, settled coords) + GM-side audit backstop.
 //
@@ -27,12 +27,12 @@ const AUDIT_INTERVAL_MS = 700;   // GM-side safety-sweep cadence
 
 // The module id. Frozen: it is simultaneously the socket channel, the settings namespace and the
 // install directory name, so changing it orphans every one of them.
-export const MODULE_ID = "pf1-aura-distributor";
+export const MODULE_ID = "pf1-buff-distributor";
 
 // Foundry only relays socket messages on a channel some active package owns. A macro had no
 // package id, so it had to borrow the system's channel and namespace its payload inside it —
 // the reason for the old `system.pf1` + "pf1LinkedBuffsAura" envelope. The module owns
-// `module.pf1-aura-distributor` outright (module.json declares `"socket": true`, without which
+// `module.pf1-buff-distributor` outright (module.json declares `"socket": true`, without which
 // Foundry silently refuses to relay it), so the envelope is gone and the payload is the message.
 export const SOCKET_CHANNEL = `module.${MODULE_ID}`;
 
@@ -59,7 +59,7 @@ const LEGACY_SETTING_ID = "pf1.pf1AuraLeanCopies";
 // hand-copied one that could silently drift.
 export function registerSettings() {
     game.settings.register(MODULE_ID, SETTING_KEY, {
-        name: "Aura Distributor: lean buff copies",
+        name: "Buff Distributor: lean buff copies",
         hint: "Replace the copied description on granted aura buffs with \"Granted by <host>\". "
             + "Cuts network traffic substantially. Existing copies are rebuilt when this changes.",
         scope: "world",
@@ -101,7 +101,7 @@ export async function migrateSettings() {
     if (legacy !== undefined && !!legacy !== !!game.settings.get(MODULE_ID, SETTING_KEY)) {
         await game.settings.set(MODULE_ID, SETTING_KEY, !!legacy);
         migrated = true;
-        console.log(`AURA DISTRIBUTOR | migrated ${LEGACY_SETTING_ID} = ${!!legacy} to ${MODULE_ID}.${SETTING_KEY}`);
+        console.log(`BUFF DISTRIBUTOR | migrated ${LEGACY_SETTING_ID} = ${!!legacy} to ${MODULE_ID}.${SETTING_KEY}`);
     }
     await game.settings.set(MODULE_ID, MIGRATION_KEY, MIGRATION_VERSION);
     return { migrated, value: legacy };
@@ -661,7 +661,7 @@ async function cleanupOrphans({ dryRun = false } = {}) {
     }
 
     const msg = `${dryRun ? "Would remove" : "Removed"} ${itemsRemoved} orphaned granted buff(s) across ${actorsTouched} actor(s).`;
-    console.log("AURA DISTRIBUTOR |", msg);
+    console.log("BUFF DISTRIBUTOR |", msg);
     ui.notifications?.info(msg);
     return { actors: actorsTouched, items: itemsRemoved, dryRun };
 }
