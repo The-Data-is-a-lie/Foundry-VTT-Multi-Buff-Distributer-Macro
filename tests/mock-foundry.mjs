@@ -237,7 +237,7 @@ export function installFoundryMocks({ instrumented = false } = {}) {
     },
   };
 
-  // The audit timer must never fire mid-test; the harnesses call engine.tick() themselves so
+  // The audit timer must never fire mid-test; the harnesses call engine.auditTick() themselves so
   // they measure exactly one tick. setTimeout stays real — the reconcile coalescer needs it.
   globalThis.setInterval = () => 0;
   globalThis.clearInterval = () => {};

@@ -9,6 +9,10 @@
 // test harnesses without a vm sandbox.
 
 import * as engine from "./reconciler.js";
+// Straight from the module that owns the concept. The reconciler used to re-export these, but
+// picker.js and overview.js always bypassed that and imported here — main.js was the only
+// consumer keeping the pass-through alive.
+import { getAuraRange, isBuffActive } from "./aura-buff.js";
 import { openPicker } from "./picker.js";
 import { liveSchedules, openOverview } from "./overview.js";
 
@@ -95,21 +99,21 @@ const api = {
     liveSchedules,
 
     // Reading buff metadata
-    getAuraRange: engine.getAuraRange,
-    isItemActive: engine.isBuffActive,
+    getAuraRange,
+    isItemActive: isBuffActive,
 
     // Driving reconciliation
     scheduleChanged: engine.scheduleChanged,
     force: engine.force,
-    tick: engine.tick,
-    idle: engine.idle,
+    tick: engine.auditTick,
+    idle: engine.reconcileIdle,
 
     // Housekeeping
     cleanupOrphans: engine.sweepOrphans,
     rebuildGrantedCopies: engine.rebuildGrantedCopies,
 
     // The lean-copies world setting
-    getLeanCopies: engine.getLeanCopies,
+    getLeanCopies: engine.leanCopies,
     setLeanCopies: engine.setLeanCopies,
 
     // Live session state — what to look at when a world starts to feel slow

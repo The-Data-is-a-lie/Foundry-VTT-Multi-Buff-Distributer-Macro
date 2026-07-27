@@ -47,8 +47,8 @@ const REAL_DESC = "<p>" + "<em>Lorem ipsum dolor sit amet, consectetur adipiscin
   "</p><p>Aura Range: 60</p>";
 
 const trackHostBuffs = world.handler("updateItem", 0);
-const idle = () => engine.idle();
-const auditTick = () => engine.tick();
+const idle = () => engine.reconcileIdle();
+const auditTick = () => engine.auditTick();
 // __flipLock used to be read out of the vm context with `vm.runInContext("__flipLock.size")`,
 // which real ESM has no equivalent for. It is a shipped API now — see engine.stats().
 const flipLockSize = () => engine.stats().flipLock;

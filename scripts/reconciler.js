@@ -46,7 +46,7 @@ export const SOCKET_CHANNEL = `module.${MODULE_ID}`;
 // the macro would throw on a duplicate key. A module's esmodule is imported exactly once per
 // client, so the guard has nothing left to protect against and is gone; a duplicate key now
 // means a real bug (registerSettings called twice) and should throw.
-export const SETTING_KEY = "leanCopies";
+const SETTING_KEY = "leanCopies";
 const MIGRATION_KEY = "migrationVersion";
 const MIGRATION_VERSION = 1;
 
@@ -123,7 +123,7 @@ function readLegacySetting(id) {
     }
 }
 
-function leanCopies() {
+export function leanCopies() {
     try { return !!game.settings.get(MODULE_ID, SETTING_KEY); }
     catch (e) { return false; }
 }
@@ -163,7 +163,7 @@ function requestReconcile() {
 
 // Resolves once all requested reconciliation has drained — including a pass still sitting in
 // its coalescing window, which `_reconcileChain` alone would not cover.
-async function reconcileIdle() {
+export async function reconcileIdle() {
     while (_pendingReconcile) await _pendingReconcile;
     await _reconcileChain;
 }
@@ -249,7 +249,9 @@ const BROKER_ACTIONS = {
     },
 };
 
-export const broker = createBroker({ channel: SOCKET_CHANNEL, handlers: BROKER_ACTIONS });
+// Not exported: `request`/`servesRequests` below are the seam. Handing out the broker object
+// itself would let a caller bypass them and emit whatever it liked on our channel.
+const broker = createBroker({ channel: SOCKET_CHANNEL, handlers: BROKER_ACTIONS });
 
 // ---------- Parsing & Helpers ----------
 function getTrueCenter(token) {
@@ -848,7 +850,7 @@ let __lastFullSweep = Date.now();
 // even building the fingerprint string.
 let __lastHostCount = -1;
 let __lastHostCountGen = -1;
-async function auditTick() {
+export async function auditTick() {
     if (__auditBusy) return;
     __auditBusy = true;
     try {
@@ -879,10 +881,11 @@ function startAudit() {
 }
 
 // ---------- Public surface ----------
-// main.js hangs these on the module API. Everything below is a thin named wrapper around the
-// internals above; there is no logic here.
+// main.js hangs these on the module API. Everything here adds something: a serialization
+// guarantee, a guard, or a name for a seam. Anything that was only a second name for a private
+// function has been deleted — the private function is exported under its own name instead.
 
-export { getAuraRange, isBuffActive, cleanupOrphans, rebuildGrantedCopies };
+export { rebuildGrantedCopies };
 
 /**
  * Ask a GM client to perform one of the four intents in BROKER_ACTIONS. This is the only way
@@ -893,26 +896,20 @@ export const request = (action, data) => broker.request(action, data);
 /** True on the one client that actually executes broker actions. */
 export const servesRequests = () => broker.servesRequests();
 
-/** Resolves when all currently-queued reconciliation work has drained (test hook). */
-export const idle = () => reconcileIdle();
-
 /**
- * Exactly what the interval timer runs — fingerprint-gated, so measuring this measures the real
- * steady-state cost rather than an unconditional sweep the engine no longer performs.
+ * Unconditional full pass, ignoring the fingerprint. For manual "fix it now" use.
+ *
+ * Not a rename of reconcileAll: runExclusive is the serialization invariant that stops a manual
+ * pass interleaving with a queued one, and calling reconcileAll directly would skip it.
  */
-export async function tick() { await auditTick(); }
-
-/** Unconditional full pass, ignoring the fingerprint. For manual "fix it now" use. */
 export async function force() { await runExclusive(reconcileAll); }
 
 /**
  * Sweep granted copies left on actors that are no longer on any scene the reconciler visits.
- * Pass { dryRun: true } to report without deleting.
+ * Pass { dryRun: true } to report without deleting. Wrapped in runExclusive for the same reason
+ * force() is — the sweep deletes, and must not race a pass that is granting.
  */
 export const sweepOrphans = (opts) => runExclusive(() => cleanupOrphans(opts));
-
-/** Create or remove the host's negating counter for an `onlyothers` buff. */
-export const ensureCounter = (hostBuff) => ensureHostCounterForOnlyOthers(hostBuff);
 
 /** Flip the lean-copies world setting. The setting's onChange triggers the rebuild. */
 export async function setLeanCopies(value) {
@@ -920,7 +917,6 @@ export async function setLeanCopies(value) {
     await game.settings.set(MODULE_ID, SETTING_KEY, !!value);
     return !!value;
 }
-export const getLeanCopies = () => leanCopies();
 
 /**
  * Something changed; get a reconcile pass run on a GM client. The isGM/socket branch this used

@@ -32,7 +32,7 @@ const trackHostBuffs = world.handler("updateItem", 0);
 const fireToggle = (item, active) =>
   trackHostBuffs(item, { system: { active } }, {}, "gm1"); // userId === game.user.id
 const moveToken = world.handler("moveToken");             // the v13 settled-coords move handler
-const idle = () => engine.idle();                         // await queued reconcile work
+const idle = () => engine.reconcileIdle();                         // await queued reconcile work
 
 // =====================================================================
 // SCENARIOS
@@ -340,18 +340,18 @@ async function run() {
   console.log("\nO) Settings migration: the macro's lean-copies value carries over, once");
   {
     freshWorld();
-    assert(engine.getLeanCopies() === false, "module setting starts at its default");
+    assert(engine.leanCopies() === false, "module setting starts at its default");
     world.setLegacySetting("pf1.pf1AuraLeanCopies", "true");   // stored JSON, as Foundry keeps it
 
     const first = await engine.migrateSettings();
     assert(first.migrated === true, `first run reports a migration (got ${JSON.stringify(first)})`);
-    assert(engine.getLeanCopies() === true, "the macro's value is now the module's value");
+    assert(engine.leanCopies() === true, "the macro's value is now the module's value");
 
     // Someone re-ticks the checkbox off; a later reload must not resurrect the old value.
     await engine.setLeanCopies(false);
     const second = await engine.migrateSettings();
     assert(second.migrated === false, `second run is a no-op (got ${JSON.stringify(second)})`);
-    assert(engine.getLeanCopies() === false, "the user's later choice survives a reload");
+    assert(engine.leanCopies() === false, "the user's later choice survives a reload");
   }
 
   // ---- P: the live-schedules read model, and revoking from it ----
