@@ -11,12 +11,13 @@
 // invariant is also what makes the file importable into Node for the test harnesses.
 // =====================================================
 
+import {
+    DEBUG, FLAG_SCOPE, adConsole, adError,
+    counterOfId, eligibleOf, getAuraRange, hasOnlyOthers, isBuffActive, linkOf,
+} from "./aura-buff.js";
+import { counterData, grantData } from "./derive.js";
+
 // ---- Anti-flap + audit tuning (safe to adjust) ----
-// DEBUG gates all per-pass tracing. Leave it OFF in play: the hot loop can emit thousands of
-// lines per second, and DevTools retains every logged object *by reference*, which blocks GC
-// for the whole session (crbug 40582017) — a large part of why lag used to build up until a
-// client reload. Errors below still log unconditionally.
-const DEBUG = false;
 const EPS = 1e-6;
 const HYST_FT = 5;               // remove a ranged buff only after dist exceeds range + this
 const FLAP_DEBOUNCE_MS = 600;    // min ms between flips of the same (apply|rm) pair
@@ -27,24 +28,12 @@ const AUDIT_INTERVAL_MS = 700;   // GM-side safety-sweep cadence
 // install directory name, so changing it orphans every one of them.
 export const MODULE_ID = "pf1-aura-distributor";
 
-// Schedules, links and counters are stored under scope "world" and stay there PERMANENTLY.
-// Migrating would mean walking every game.actors actor AND every scene.tokens[].actor on every
-// scene — the unlinked ActorDelta actors, where the id collision documented below bites — which
-// is a lot of exposure for a rename. Leaving it also means disabling the module leaves the old
-// macros working against exactly the same data.
-export const FLAG_SCOPE = "world";
-let TA_SCOPE = FLAG_SCOPE;
-
 // Foundry only relays socket messages on a channel some active package owns. A macro had no
 // package id, so it had to borrow the system's channel and namespace its payload inside it —
 // the reason for the old `system.pf1` + "pf1LinkedBuffsAura" envelope. The module owns
 // `module.pf1-aura-distributor` outright (module.json declares `"socket": true`, without which
 // Foundry silently refuses to relay it), so the envelope is gone and the payload is the message.
 export const SOCKET_CHANNEL = `module.${MODULE_ID}`;
-
-function adConsole(...args) { if (DEBUG) console.log("AURA DISTRIBUTOR |", ...args); }
-// Errors always surface, regardless of DEBUG.
-function adError(...args) { console.warn("AURA DISTRIBUTOR |", ...args); }
 
 // ---------- "Lean copies" world setting ----------
 // A granted copy carries a verbatim copy of the host's HTML description, which is the bulk of
@@ -138,19 +127,6 @@ function leanCopies() {
     catch (e) { return false; }
 }
 
-// `Aura Range: N` and the `onlyothers` marker are instructions to THIS engine, not information
-// for whoever ends up holding the buff — a recipient reading "Aura Range: 60" on their own copy
-// is being shown a config file. Strip them from everything we generate; never from a host buff,
-// which is where getAuraRange and hasOnlyOthersFlag actually read them from.
-function stripControlSyntax(html) {
-    if (typeof html !== "string" || !html) return html;
-    return html
-        .replace(/Aura\s*Range\s*:\s*\d+/gi, "")
-        .replace(/onlyothers/gi, "")
-        .replace(/<p>(\s|<br\s*\/?>|&nbsp;)*<\/p>/gi, "")   // collapse blocks we just emptied
-        .trim();
-}
-
 // Serialize all reconciliation / counter mutation so overlapping passes can't
 // both pass the `alreadyHas` / `existing` guard and then each create a duplicate.
 let _reconcileChain = Promise.resolve();
@@ -211,7 +187,7 @@ async function handleGmAuraAction(action, data) {
             const ta = tok.actor;
             if (!ta || ta.id !== actorId) continue;
             const ids = ta.items
-                .filter(i => i.type === "buff" && i.name === buffName && i.getFlag(TA_SCOPE, "link")?.sourceActorId === hostActorId)
+                .filter(i => i.type === "buff" && i.name === buffName && linkOf(i)?.sourceActorId === hostActorId)
                 .map(i => i.id);
             if (ids.length) await ta.deleteEmbeddedDocuments("Item", ids);
         }
@@ -238,7 +214,7 @@ async function handleGmAuraAction(action, data) {
     if (action === "updateHostBuffEligible" && a) {
         const buff = a.items.get(data.buffId);
         if (buff) {
-            await buff.setFlag(TA_SCOPE, "eligibleActors", data.eligibleIds);
+            await buff.setFlag(FLAG_SCOPE, "eligibleActors", data.eligibleIds);
         }
     }
 
@@ -253,16 +229,6 @@ async function handleGmAuraAction(action, data) {
 }
 
 // ---------- Parsing & Helpers ----------
-function getAuraRange(item) {
-    let text = (item.system?.description?.value || "").replace(/(<([^>]+)>)/gi, "");
-    let m = text.match(/Aura\s*Range\s*:\s*(\d+)/i);
-    return m ? Number(m[1]) : null;
-}
-
-function isHostActive(item) {
-    return item.system?.active ?? false;
-}
-
 function getTrueCenter(token) {
     let doc = token.document ?? token;
     let gridSize = canvas.grid.size;
@@ -286,13 +252,6 @@ function canFlip(key) {
 
 
 // ---------- Other only buff logic ----------
-function hasOnlyOthersFlag(item) {
-    const name = item.name || "";
-    const desc = item.system?.description?.value || "";
-    const text = (name + " " + desc).replace(/(<([^>]+)>)/gi, "").toLowerCase();
-    return text.includes("onlyothers");
-}
-
 // Create or remove a counter buff on the host actor when a host buff marked
 // 'onlyOthers' is activated/deactivated. The counter buff negates numeric
 // changes so the host doesn't receive the effect while others do.
@@ -307,7 +266,7 @@ async function ensureHostCounterForOnlyOthers(hostBuff) {
     if (!game.user.isGM) return;
 
     // Only operate for buffs that explicitly contain the marker
-    if (!hasOnlyOthersFlag(hostBuff)) return;
+    if (!hasOnlyOthers(hostBuff)) return;
 
     // Ensure we don't append multiple counter suffixes if the name already contains one
     let baseName = String(hostBuff.name || "").replace(/\s*\(Host Counter\)\s*$/i, '');
@@ -319,72 +278,18 @@ async function ensureHostCounterForOnlyOthers(hostBuff) {
     // create one (the classic double-counter race).
     return runExclusive(async () => {
     // Consider an existing counter if it has the explicit flag, or if a same-named item already exists
-    let existing = hostActor.items.find(i => (i.getFlag(TA_SCOPE, 'counterOf') === hostBuff.id) || i.name === counterName);
+    let existing = hostActor.items.find(i => (counterOfId(i) === hostBuff.id) || i.name === counterName);
 
-    if (isHostActive(hostBuff)) {
-        // Duplicate and resolve numeric values from the host buff
-        let resolved = convertStatBuffsData(hostBuff, hostActor);
-
-        // Negate numeric changes and wrap values/formulas as '-(...)'
-        let changes = resolved.system?.changes || [];
-        for (let ch of changes) {
-            // Helper to wrap a value/formula into -( ... ) unless already wrapped
-            let wrapNeg = (val) => {
-                if (typeof val !== 'string') val = String(val);
-                let trimmed = val.trim();
-                if (/^\-\(.+\)$/.test(trimmed)) return trimmed; // already -(...)
-                return `-(${trimmed})`;
-            };
-
-            if (ch.hasOwnProperty('value')) {
-                let n = Number(ch.value);
-                if (!isNaN(n)) {
-                    // Keep sign inversion but wrap: e.g. -(2) or -(-2)
-                    ch.value = `-(${String(n)})`;
-                } else if (typeof ch.value === 'string') {
-                    ch.value = wrapNeg(ch.value);
-                }
-            }
-
-            if (ch.hasOwnProperty('formula')) {
-                let f = Number(ch.formula);
-                if (!isNaN(f)) {
-                    ch.formula = `-(${String(f)})`;
-                } else if (typeof ch.formula === 'string') {
-                    ch.formula = wrapNeg(ch.formula);
-                }
-            }
-        }
-
-        // `resolved` is already a private clone (convertStatBuffsData returns one, and the
-        // negation loop above mutated it in place), so cloning it again bought nothing.
-        let counterData = resolved;
-        delete counterData._id;
-        counterData.name = counterName;
-        counterData.system = counterData.system || {};
-        counterData.system.active = true;
-        // Counters get the control-syntax cleanup but never the "Granted by" line — nothing
-        // granted this; it is the host cancelling its own buff, on the host's own sheet.
-        if (counterData.system.description) {
-            counterData.system.description.value = stripControlSyntax(counterData.system.description.value);
-        }
-        // Replace (do NOT merge) our namespace: the resolved data was cloned from
-        // the host buff and still carries its `eligibleActors` schedule. If we kept
-        // it, the reconciler would treat the counter as a host buff and distribute
-        // it to targets — cancelling the buff for everyone. Counters only ever live
-        // on the host, identified solely by `counterOf`.
-        counterData.flags = counterData.flags || {};
-        counterData.flags[TA_SCOPE] = { counterOf: hostBuff.id };
-        // Place in the same sort position as the original buff when possible
-        if (typeof hostBuff.sort !== 'undefined') counterData.sort = hostBuff.sort;
+    if (isBuffActive(hostBuff)) {
+        const data = counterData(hostBuff, hostActor, counterName);
 
         if (existing) {
             adConsole(`Ensuring counter exists: updating ${counterName} on ${hostActor.name}`);
             await hostActor.deleteEmbeddedDocuments("Item", [existing.id]);
-            await hostActor.createEmbeddedDocuments("Item", [counterData]);
+            await hostActor.createEmbeddedDocuments("Item", [data]);
         } else {
             adConsole(`Creating counter ${counterName} on ${hostActor.name}`);
-            await hostActor.createEmbeddedDocuments("Item", [counterData]);
+            await hostActor.createEmbeddedDocuments("Item", [data]);
         }
     } else {
         // Remove existing counter when host buff deactivates
@@ -395,67 +300,6 @@ async function ensureHostCounterForOnlyOthers(hostBuff) {
     }
     });
 }
-
-// ---------- Turn Stat buffs -> numeric (for others) ----------
-function convertStatBuffsData(item, ownerActor) {
-// Convert any 'stat' style change values into concrete numeric values
-// using the provided owner actor as the source of truth. Returns a
-// duplicate data object suitable for creating/copying to another actor.
-    if (item.type !== "buff") return item.toObject();
-    // toObject() already returns a fresh deep clone of the source data, so duplicating it again
-    // was cloning the clone — pure waste on every granted copy.
-    let data = item.toObject();
-    let changes = data.system?.changes || [];
-
-    for (let c = 0; c < changes.length; c++) {
-        let change = changes[c];
-
-        // If there's a formula that references actor fields with @, try to
-        // resolve those paths to concrete numbers and evaluate the expression.
-        if (!change.formula || typeof change.formula !== 'string') continue;
-        if (!change.formula.includes('@')) continue;
-
-        let pathRegex = /@([\w.]+)/g;
-        let unresolved = false;
-        let replaced = change.formula.replace(pathRegex, (match, path) => {
-            let parts = path.split('.');
-            let cur = ownerActor?.system;
-            for (let p of parts) {
-                if (cur === undefined || cur === null) { unresolved = true; break; }
-                cur = cur[p];
-            }
-            if (unresolved || cur === undefined || cur === null) {
-                unresolved = true;
-                return match; // leave token as-is so we can detect unresolved
-            }
-            return String(cur);
-        });
-
-        if (unresolved) continue;
-
-        let expr = replaced.trim();
-        // Only allow a safe character set (numbers, arithmetic, parentheses and whitespace)
-        if (!/^[0-9+\-*/().\s]+$/.test(expr)) continue;
-
-        try {
-            // eslint-disable-next-line no-new-func
-            let val = Function(`"use strict"; return (${expr});`)();
-            if (typeof val === 'number' && isFinite(val)) {
-                // Replace the formula with the concrete numeric result
-                change.formula = String(val);
-            }
-        } catch (e) {
-            // If evaluation fails, leave the formula alone
-            adError("Failed to evaluate resolved formula:", expr, e);
-        }
-    }
-    // Log a formatted string, never the `changes` array itself — a logged object reference
-    // keeps the whole graph alive in DevTools for the rest of the session.
-    adConsole(`convertStatBuffsData: ${item.name} (${changes.length} changes)`);
-
-    return data;
-}
-
 
 // ---------- Host Buff State Tracking ----------
 async function trackHostBuffs(item, change, options, userId) {
@@ -468,7 +312,9 @@ async function trackHostBuffs(item, change, options, userId) {
     if (item.type !== "buff" || !foundry.utils.hasProperty(change, "system.active")) return;
 
     // 2. Check if this item is actually a "Host Buff" (has our flags)
-    const isHost = item.getFlag(TA_SCOPE, "eligibleActors");
+    // Deliberately the RAW flag, not eligibleOf(): an emptied schedule is still a host buff,
+    // and toggling it must still trigger the pass that clears its leftover copies.
+    const isHost = item.getFlag(FLAG_SCOPE, "eligibleActors");
     if (!isHost) return;
 
     const state = change.system.active ? "ACTIVATED" : "DEACTIVATED";
@@ -525,10 +371,10 @@ function snapshotScene() {
         const buffs = [];
         for (const i of t.actor.items) {
             if (!names.has(i.name)) names.set(i.name, i);   // first match wins, like items.find()
-            if (i.type !== "buff" || !isHostActive(i)) continue;
-            if (i.getFlag(TA_SCOPE, "counterOf")) continue;  // counters never distribute
-            const eligible = i.getFlag(TA_SCOPE, "eligibleActors");
-            if (!Array.isArray(eligible) || !eligible.length) continue;
+            if (i.type !== "buff" || !isBuffActive(i)) continue;
+            if (counterOfId(i)) continue;                    // counters never distribute
+            const eligible = eligibleOf(i);
+            if (!eligible.length) continue;
             let range = _range.get(i.id);
             if (range === undefined) { range = getAuraRange(i); _range.set(i.id, range); }
             // eligibleSet makes the per-(buff, target) membership test O(1) instead of a linear
@@ -572,22 +418,9 @@ function auraRangeOf(snap, buff) {
 function grantDataFor(snap, host, b) {
     let data = snap._data.get(b.item.id);
     if (data === undefined) {
-        data = convertStatBuffsData(b.item, host.actor);
-        delete data._id;
-        data.system.active = true;
-        // Memoised per buff per pass, so this runs once regardless of how many recipients.
-        if (snap.lean) {
-            // Token name is what the recipient sees on the canvas; actor name is the fallback
-            // for a token that has none. Baked at grant time, so a later rename goes stale
-            // until the copy is re-granted.
-            const who = host.token.name || host.actor.name || "an aura";
-            data.system.description = { value: `<p><em>Granted by ${who}.</em></p>` };
-        } else if (data.system.description) {
-            data.system.description.value = stripControlSyntax(data.system.description.value);
-        }
-        data.flags = { [TA_SCOPE]: { link: {
-            sourceTokenId: host.token.id, sourceActorId: host.actor.id, range: b.range,
-        } } };
+        // Memoised per buff per pass, so the derivation (and its formula compile) runs once
+        // regardless of how many recipients the buff has.
+        data = grantData(b.item, host.actor, host.token, b.range, { lean: snap.lean });
         snap._data.set(b.item.id, data);
     }
     return data;
@@ -614,7 +447,7 @@ function computePlan(snap) {
         const removedIds = [];
         const survivingNames = new Set();
         for (const item of actor.items) {
-            const link = item.getFlag(TA_SCOPE, "link");
+            const link = linkOf(item);
             if (!link) { survivingNames.add(item.name); continue; }
 
             const sourceToken = snap.tokenById.get(link.sourceTokenId);
@@ -624,10 +457,10 @@ function computePlan(snap) {
             let reason = "";
             if (!sourceToken || !hostBuff) {
                 shouldRemove = true; reason = "source/host missing";
-            } else if (!isHostActive(hostBuff)) {
+            } else if (!isBuffActive(hostBuff)) {
                 shouldRemove = true; reason = "host buff disabled";
             } else {
-                const eligible = hostBuff.getFlag(TA_SCOPE, "eligibleActors") || [];
+                const eligible = eligibleOf(hostBuff);
                 if (!eligible.includes(actor.id)) {
                     shouldRemove = true; reason = "unscheduled";
                 } else {
@@ -799,7 +632,7 @@ async function cleanupOrphans({ dryRun = false } = {}) {
     for (const actor of allActors()) {
         for (const i of actor.items) {
             if (i.type !== "buff") continue;
-            if (i.getFlag(TA_SCOPE, "counterOf")) continue;
+            if (counterOfId(i)) continue;
             const key = `${actor.id}|${i.name}`;
             if (!hostBuffByKey.has(key)) hostBuffByKey.set(key, i);
         }
@@ -819,16 +652,16 @@ async function cleanupOrphans({ dryRun = false } = {}) {
     for (const actor of targets.values()) {
         const ids = [];
         for (const item of actor.items) {
-            const link = item.getFlag(TA_SCOPE, "link");
+            const link = linkOf(item);
             if (!link) continue;
             const host = hostBuffByKey.get(`${link.sourceActorId}|${item.name}`);
             // Deliberately NOT a range check: an off-scene recipient has no measurable distance
             // to its host, so only authoritative state removes a copy here. Range is still the
             // reconciler's job for tokens actually on the canvas.
             let orphaned = false;
-            if (!host || !isHostActive(host)) orphaned = true;
+            if (!host || !isBuffActive(host)) orphaned = true;
             else {
-                const eligible = host.getFlag(TA_SCOPE, "eligibleActors") || [];
+                const eligible = eligibleOf(host);
                 if (!eligible.includes(actor.id)) orphaned = true;
             }
             if (orphaned) ids.push(item.id);
@@ -862,7 +695,7 @@ async function rebuildGrantedCopies() {
             const actor = token.actor;
             if (!actor) continue;
             const ids = [];
-            for (const item of actor.items) if (item.getFlag(TA_SCOPE, "link")) ids.push(item.id);
+            for (const item of actor.items) if (linkOf(item)) ids.push(item.id);
             if (!ids.length) continue;
             removed += ids.length;
             await request("deleteItems",
@@ -1061,7 +894,7 @@ function startAudit() {
 // main.js hangs these on the module API. Everything below is a thin named wrapper around the
 // internals above; there is no logic here.
 
-export { getAuraRange, isHostActive, cleanupOrphans, rebuildGrantedCopies };
+export { getAuraRange, isBuffActive, cleanupOrphans, rebuildGrantedCopies };
 
 /** Resolves when all currently-queued reconciliation work has drained (test hook). */
 export const idle = () => reconcileIdle();

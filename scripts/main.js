@@ -39,7 +39,7 @@ Hooks.once("ready", async () => {
 const api = {
     // Reading buff metadata
     getAuraRange: engine.getAuraRange,
-    isItemActive: engine.isHostActive,
+    isItemActive: engine.isBuffActive,
 
     // Driving reconciliation
     scheduleChanged: engine.scheduleChanged,
@@ -77,7 +77,7 @@ function publishLegacyApi() {
     game.pf1LinkedBuffs.gmExec = { request: engine.request };
     game.pf1LinkedBuffs.aura = {
         getAuraRange: engine.getAuraRange,
-        isItemActive: engine.isHostActive,
+        isItemActive: engine.isBuffActive,
         idle: engine.idle,
         auditTick: engine.tick,
         forceReconcile: engine.force,
