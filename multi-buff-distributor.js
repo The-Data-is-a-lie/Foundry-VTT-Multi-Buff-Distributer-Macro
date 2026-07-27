@@ -67,7 +67,6 @@ async function getEligibleActorIds(buff) {
 
 function metaLine(buff) {
   let range = getAuraRange(buff);
-  console.log("range", range);
   let rangeText = range === null ? "no range" : (range === 0 ? "∞" : `${range} ft`);
   let activeText = isHostActive(buff) ? "HOST ON" : "HOST OFF";
   let icon = range === null ? "" : "📡";
