@@ -1,7 +1,14 @@
 // =====================================================
-// AURA DISTRIBUTOR v18.6 — ADD/SUBTRACT ENGINE
-// v18.6: boundary hysteresis + per-pair debounce (no flapping at the aura edge);
-//        v13 moveToken hook (instant, settled coords) + GM-side audit backstop.
+// AURA DISTRIBUTOR — ADD/SUBTRACT ENGINE
+// Boundary hysteresis + per-pair debounce (no flapping at the aura edge);
+// v13 moveToken hook (instant, settled coords) + GM-side audit backstop.
+//
+// NOTHING IN THIS FILE RUNS AT IMPORT TIME. Foundry imports a module's esmodules before the
+// `init` hook, when `canvas.tokens` does not exist and settings must not yet be registered.
+// Every side effect this engine used to perform on load — registering settings and hooks,
+// seeding token positions, starting the audit timer, publishing the API — is now behind an
+// exported function that main.js calls at the right point in the lifecycle. Keeping that
+// invariant is also what makes the file importable into Node for the test harnesses.
 // =====================================================
 
 // ---- Anti-flap + audit tuning (safe to adjust) ----
@@ -21,8 +28,10 @@ let TA_SCOPE = "world"; // Matches your Picker script
 // Socket messages are only relayed by Foundry on active system/module channels.
 // Using a non-existent module channel will emit locally but not reach other clients.
 // Route through the active system channel and namespace our payload.
-let SOCKET = `system.${game.system.id}`;
-let SOCKET_NS = "pf1LinkedBuffsAura";
+//
+// A function, not a constant: `game.system` does not exist when this file is imported.
+export function socketChannel() { return `system.${game.system.id}`; }
+export const SOCKET_NS = "pf1LinkedBuffsAura";
 
 function adConsole(...args) { if (DEBUG) console.log("AURA DISTRIBUTOR |", ...args); }
 // Errors always surface, regardless of DEBUG.
@@ -34,12 +43,22 @@ function adError(...args) { console.warn("AURA DISTRIBUTOR |", ...args); }
 // with a one-line "Granted by <host>", cutting payload ~59% and telling the recipient the one
 // thing the copy never used to say: where it came from.
 //
-// Registered under the system id because a macro has no package id of its own, and guarded
-// because re-running the macro would otherwise throw on a duplicate key.
-const SETTING_NS = game.system.id;
-const SETTING_KEY = "pf1AuraLeanCopies";
-if (!game.settings.settings.has(`${SETTING_NS}.${SETTING_KEY}`)) {
-    game.settings.register(SETTING_NS, SETTING_KEY, {
+// Registered under the system id because a macro had no package id of its own. Step 3 moves it
+// to the module's own namespace and migrates the stored value.
+//
+// The registration used to be guarded by `game.settings.settings.has(...)` because re-running
+// the macro would throw on a duplicate key. A module's esmodule is imported exactly once per
+// client, so the guard has nothing left to protect against and is gone; a duplicate key now
+// means a real bug (registerSettings called twice) and should throw.
+export function settingNamespace() { return game.system.id; }
+export const SETTING_KEY = "pf1AuraLeanCopies";
+
+// Called from main.js inside `Hooks.once("init")` — the only moment Foundry accepts a
+// registration. It lives here rather than in main.js because this file is the only consumer of
+// the value, and because the harnesses can then exercise the real descriptor instead of a
+// hand-copied one that could silently drift.
+export function registerSettings() {
+    game.settings.register(settingNamespace(), SETTING_KEY, {
         name: "Aura Distributor: lean buff copies",
         hint: "Replace the copied description on granted aura buffs with \"Granted by <host>\". "
             + "Cuts network traffic substantially. Existing copies are rebuilt when this changes.",
@@ -50,12 +69,13 @@ if (!game.settings.settings.has(`${SETTING_NS}.${SETTING_KEY}`)) {
         // Fires on EVERY client; rebuildGrantedCopies guards on isGM internally.
         // RETURN the promise — Foundry ignores it, but anything that awaits the settings write
         // (the API below, and the test harness) then waits for the rebuild instead of racing it.
-        onChange: () => game.pf1LinkedBuffs?.aura?.rebuildGrantedCopies?.()
+        onChange: () => rebuildGrantedCopies()
             ?.catch(e => adError("rebuild after lean-copies change failed", e)),
     });
 }
+
 function leanCopies() {
-    try { return !!game.settings.get(SETTING_NS, SETTING_KEY); }
+    try { return !!game.settings.get(settingNamespace(), SETTING_KEY); }
     catch (e) { return false; }
 }
 
@@ -410,14 +430,14 @@ async function trackHostBuffs(item, change, options, userId) {
     // Ensure host counter exists/removed on the GM. If we're not GM, ask GM to do it.
     try {
         if (game.user.isGM) await ensureHostCounterForOnlyOthers(item);
-        else await game.pf1LinkedBuffs.gmExec.request("ensureHostCounter", { hostActorId: item.parent.id, buffId: item.id });
+        else await request("ensureHostCounter", { hostActorId: item.parent.id, buffId: item.id });
     } catch (e) {
         adError('Error ensuring host counter for onlyOthers:', e);
     }
 
     // 3. Trigger reconciliation for all tokens on the map
     // We use the GM execution request you already built to keep it synced
-    await game.pf1LinkedBuffs.aura.scheduleChanged();
+    await scheduleChanged();
 }
 
 
@@ -623,13 +643,13 @@ async function applyPlan(plan) {
         for (const e of plan.deletes.values()) {
             if (!e.ids.length) continue;
             touched.add(e.tokenId);
-            await game.pf1LinkedBuffs.gmExec.request("deleteItems",
+            await request("deleteItems",
                 { tokenId: e.tokenId, actorId: e.actorId, ids: e.ids, render: false });
         }
         for (const e of plan.creates.values()) {
             if (!e.items.length) continue;
             touched.add(e.tokenId);
-            await game.pf1LinkedBuffs.gmExec.request("createItems",
+            await request("createItems",
                 { tokenId: e.tokenId, actorId: e.actorId, items: e.items, render: false });
         }
     } finally {
@@ -646,41 +666,35 @@ async function applyPlan(plan) {
 }
 
 // ---------- Infrastructure & GM Execution ----------
-game.pf1LinkedBuffs = game.pf1LinkedBuffs || {};
-game.pf1LinkedBuffs.gmExec = {
-    request: async (action, data) => {
-        const payload = data || {};
-        const gmOnline = game.users.some(u => u.isGM && u.active);
+// Step 5 replaces this with a real request/response broker in gm-broker.js. Until then it keeps
+// the original fire-and-forget semantics verbatim, so nothing about the split changes behaviour.
+export async function request(action, data) {
+    const payload = data || {};
+    const gmOnline = game.users.some(u => u.isGM && u.active);
 
-        // For most actions, we:
-        // 1) Try locally (within this user's permissions)
-        // 2) If a GM is online and we're not GM, ALSO ping the GM
-        try {
-            await handleGmAuraAction(action, payload);
-        } catch (e) {
-            adError("Local gmExec action failed (likely permission issue):", e);
-        }
-
-        if (!game.user.isGM && gmOnline) {
-            game.socket.emit(SOCKET, { [SOCKET_NS]: { action, data: payload, fromUserId: game.user.id } });
-        }
-        return { ok: true };
-    }
-};
-
-// Ensure that when players emit socket messages, a GM client actually performs the GM-side work
-if (game.user.isGM) {
+    // For most actions, we:
+    // 1) Try locally (within this user's permissions)
+    // 2) If a GM is online and we're not GM, ALSO ping the GM
     try {
-        if (game.pf1LinkedBuffs._socketHandler) {
-            game.socket.off(SOCKET, game.pf1LinkedBuffs._socketHandler);
-        }
+        await handleGmAuraAction(action, payload);
     } catch (e) {
-        // ignore if not previously registered
+        adError("Local gmExec action failed (likely permission issue):", e);
     }
 
-    adConsole("Registering GM socket handler on", SOCKET, "namespace", SOCKET_NS);
+    if (!game.user.isGM && gmOnline) {
+        game.socket.emit(socketChannel(), { [SOCKET_NS]: { action, data: payload, fromUserId: game.user.id } });
+    }
+    return { ok: true };
+}
 
-    game.pf1LinkedBuffs._socketHandler = async (payload) => {
+// The GM-side receiver: when a player emits, a GM client actually performs the work. Registered
+// and torn down by activate()/deactivate() rather than at load, so there is nothing left for the
+// old "off before on" dance to clean up.
+let _socketHandler = null;
+function startSocketListener() {
+    if (!game.user.isGM || _socketHandler) return;
+    adConsole("Registering GM socket handler on", socketChannel(), "namespace", SOCKET_NS);
+    _socketHandler = async (payload) => {
         const msg = payload?.[SOCKET_NS];
         if (!msg?.action) return;
         const { action, data, fromUserId } = msg;
@@ -688,8 +702,12 @@ if (game.user.isGM) {
         adConsole("GM socket received action:", action, "from", fromName, data);
         await handleGmAuraAction(action, data || {});
     };
-
-    game.socket.on(SOCKET, game.pf1LinkedBuffs._socketHandler);
+    game.socket.on(socketChannel(), _socketHandler);
+}
+function stopSocketListener() {
+    if (!_socketHandler) return;
+    try { game.socket.off(socketChannel(), _socketHandler); } catch (e) { /* never registered */ }
+    _socketHandler = null;
 }
 
 // Reconcile every token on the scene. Shared by the scheduleChanged action and the audit loop.
@@ -801,7 +819,7 @@ async function rebuildGrantedCopies() {
             for (const item of actor.items) if (item.getFlag(TA_SCOPE, "link")) ids.push(item.id);
             if (!ids.length) continue;
             removed += ids.length;
-            await game.pf1LinkedBuffs.gmExec.request("deleteItems",
+            await request("deleteItems",
                 { tokenId: token.id, actorId: actor.id, ids, render: false });
         }
 
@@ -865,38 +883,54 @@ const canvasReadyHandler = () => {
     bumpItemGeneration();
 };
 
-for (const [hook, key] of [
-    ["updateToken", "_handler"], ["moveToken", "_moveHandler"], ["updateItem", "_itemHandler"],
-    ["createItem", "_createItemHandler"], ["deleteItem", "_deleteItemHandler"],
-    ["createToken", "_createTokenHandler"], ["deleteToken", "_deleteTokenHandler"],
-    ["canvasReady", "_canvasReadyHandler"],
-]) {
-    if (game.pf1LinkedBuffs[key]) Hooks.off(hook, game.pf1LinkedBuffs[key]);
+// The single source of truth for what this engine subscribes to. It used to be a hand-kept pair
+// of lists — an "off everything stashed on game.pf1LinkedBuffs._*Handler" loop followed by the
+// matching Hooks.on calls — because a re-run macro double-registered. A module's esmodule is
+// imported once, and activate() is idempotent, so the whole stash-and-unhook mechanism is gone
+// and one table now drives both directions.
+const HOOKS = [
+    ["updateToken", updateTokenHandler],
+    ["moveToken", moveTokenHandler],
+    ["updateItem", trackHostBuffs],
+    // trackHostBuffs ignores updates made by other users; the fingerprint must not, so bump
+    // separately for every item update regardless of who made it.
+    ["updateItem", itemGenerationHandler],
+    ["createItem", itemGenerationHandler],
+    ["deleteItem", itemGenerationHandler],
+    ["createToken", itemGenerationHandler],
+    ["deleteToken", itemGenerationHandler],
+    ["canvasReady", canvasReadyHandler],
+];
+
+// ---------- Lifecycle ----------
+let _active = false;
+
+// Called from main.js on `ready`. Everything here needs a live world: `game.user` decides
+// whether the audit runs at all, and the position seed reads a canvas that has been drawn.
+export function activate() {
+    if (_active) return;
+    _active = true;
+    for (const [hook, fn] of HOOKS) Hooks.on(hook, fn);
+    startSocketListener();
+    // Seed last-known positions so the first moveToken after load reflects a real move.
+    // canvasReady has usually already fired by the time `ready` runs, so the handler above
+    // cannot be relied on for the FIRST scene — only for every scene change after it.
+    seedPositions();
+    startAudit();
 }
 
-Hooks.on("updateToken", updateTokenHandler);
-Hooks.on("moveToken", moveTokenHandler);
-Hooks.on("updateItem", trackHostBuffs);
-// trackHostBuffs ignores updates made by other users; the fingerprint must not, so bump
-// separately for every item update regardless of who made it.
-Hooks.on("updateItem", itemGenerationHandler);
-Hooks.on("createItem", itemGenerationHandler);
-Hooks.on("deleteItem", itemGenerationHandler);
-Hooks.on("createToken", itemGenerationHandler);
-Hooks.on("deleteToken", itemGenerationHandler);
-Hooks.on("canvasReady", canvasReadyHandler);
-game.pf1LinkedBuffs._handler = updateTokenHandler;
-game.pf1LinkedBuffs._moveHandler = moveTokenHandler;
-game.pf1LinkedBuffs._itemHandler = trackHostBuffs;
-game.pf1LinkedBuffs._createItemHandler = itemGenerationHandler;
-game.pf1LinkedBuffs._deleteItemHandler = itemGenerationHandler;
-game.pf1LinkedBuffs._createTokenHandler = itemGenerationHandler;
-game.pf1LinkedBuffs._deleteTokenHandler = itemGenerationHandler;
-game.pf1LinkedBuffs._canvasReadyHandler = canvasReadyHandler;
+export function deactivate() {
+    if (!_active) return;
+    _active = false;
+    for (const [hook, fn] of HOOKS) Hooks.off(hook, fn);
+    stopSocketListener();
+    stopAudit();
+}
 
-// Seed last-known positions so the first moveToken after load reflects a real move.
-__lastPos.clear();
-for (let t of canvas.tokens.placeables) __lastPos.set(t.id, posKey(t));
+function seedPositions() {
+    __lastPos.clear();
+    for (const t of (canvas?.tokens?.placeables ?? [])) __lastPos.set(t.id, posKey(t));
+}
 
 // ---------- Audit loop (GM-side reliability backstop) ----------
 // Three tiers, because the old loop ran a FULL scene sweep every 700ms whether or not anything
@@ -965,59 +999,85 @@ async function auditTick() {
         await runExclusive(reconcileAll);                     // tiers 2 and 3
     } finally { __auditBusy = false; }
 }
+let _auditTimer = null;
 function stopAudit() {
-    if (game.pf1LinkedBuffs._auditTimer) {
-        clearInterval(game.pf1LinkedBuffs._auditTimer);
-        game.pf1LinkedBuffs._auditTimer = null;
-    }
+    if (_auditTimer) { clearInterval(_auditTimer); _auditTimer = null; }
 }
 function startAudit() {
     stopAudit();
     if (!AUDIT_ENABLED || !game.user.isGM) return;
-    game.pf1LinkedBuffs._auditTimer = setInterval(() => {
+    _auditTimer = setInterval(() => {
         auditTick().catch(e => adError("audit tick error", e));
     }, AUDIT_INTERVAL_MS);
 }
-startAudit();
 
-// API Registration
-game.pf1LinkedBuffs.aura = {
-    getAuraRange: getAuraRange,
-    isItemActive: isHostActive,
-    // Resolves when all currently-queued reconciliation work has drained (test hook).
-    idle: () => reconcileIdle(),
-    // Exactly what the interval timer runs — fingerprint-gated, so measuring this measures the
-    // real steady-state cost rather than an unconditional sweep the engine no longer performs.
-    auditTick: async () => { await auditTick(); },
-    // Unconditional full pass, ignoring the fingerprint. For manual "fix it now" use.
-    forceReconcile: async () => { await runExclusive(reconcileAll); },
-    // Sweep granted copies left on actors that are no longer on any scene the reconciler visits.
-    // Pass { dryRun: true } to report without deleting.
-    cleanupOrphans: (opts) => runExclusive(() => cleanupOrphans(opts)),
-    // Drop and re-grant every copy so a changed description format takes effect immediately.
-    rebuildGrantedCopies: () => rebuildGrantedCopies(),
-    // Flip the lean-copies world setting. The setting's onChange triggers the rebuild.
-    setLeanCopies: async (value) => {
-        if (!game.user.isGM) { ui.notifications?.warn("Only a GM can change this setting."); return false; }
-        await game.settings.set(SETTING_NS, SETTING_KEY, !!value);
-        return !!value;
-    },
-    getLeanCopies: () => leanCopies(),
-    scheduleChanged: async (data = {}) => {
-        // Always route scheduleChanged through a GM when possible so that
-        // add/remove buff reconciliation runs with full permissions.
-        if (game.user.isGM) {
-            adConsole("scheduleChanged invoked on GM client.", data);
-            await handleGmAuraAction("scheduleChanged", data);
-            return { ok: true };
-        } else {
-            adConsole("scheduleChanged invoked on non-GM; emitting to GM via socket.", data);
-            game.socket.emit(SOCKET, { [SOCKET_NS]: { action: "scheduleChanged", data, fromUserId: game.user.id } });
-            return { ok: true };
-        }
+// ---------- Public surface ----------
+// main.js hangs these on the module API. Everything below is a thin named wrapper around the
+// internals above; there is no logic here.
+
+export { getAuraRange, isHostActive, cleanupOrphans, rebuildGrantedCopies };
+
+/** Resolves when all currently-queued reconciliation work has drained (test hook). */
+export const idle = () => reconcileIdle();
+
+/**
+ * Exactly what the interval timer runs — fingerprint-gated, so measuring this measures the real
+ * steady-state cost rather than an unconditional sweep the engine no longer performs.
+ */
+export async function tick() { await auditTick(); }
+
+/** Unconditional full pass, ignoring the fingerprint. For manual "fix it now" use. */
+export async function force() { await runExclusive(reconcileAll); }
+
+/**
+ * Sweep granted copies left on actors that are no longer on any scene the reconciler visits.
+ * Pass { dryRun: true } to report without deleting.
+ */
+export const sweepOrphans = (opts) => runExclusive(() => cleanupOrphans(opts));
+
+/** Create or remove the host's negating counter for an `onlyothers` buff. */
+export const ensureCounter = (hostBuff) => ensureHostCounterForOnlyOthers(hostBuff);
+
+/** Flip the lean-copies world setting. The setting's onChange triggers the rebuild. */
+export async function setLeanCopies(value) {
+    if (!game.user.isGM) { ui.notifications?.warn("Only a GM can change this setting."); return false; }
+    await game.settings.set(settingNamespace(), SETTING_KEY, !!value);
+    return !!value;
+}
+export const getLeanCopies = () => leanCopies();
+
+export async function scheduleChanged(data = {}) {
+    // Always route scheduleChanged through a GM when possible so that
+    // add/remove buff reconciliation runs with full permissions.
+    if (game.user.isGM) {
+        adConsole("scheduleChanged invoked on GM client.", data);
+        await handleGmAuraAction("scheduleChanged", data);
+        return { ok: true };
+    } else {
+        adConsole("scheduleChanged invoked on non-GM; emitting to GM via socket.", data);
+        game.socket.emit(socketChannel(), { [SOCKET_NS]: { action: "scheduleChanged", data, fromUserId: game.user.id } });
+        return { ok: true };
     }
-};
+}
 
-game.pf1AuraEngineActiveV18 = true;
-// Load banner is unconditional — it fires once and is how you confirm the engine is running.
-console.log(`AURA DISTRIBUTOR | v18.6 Focus Engine Active (hysteresis ${HYST_FT}ft, debounce ${FLAP_DEBOUNCE_MS}ms, audit ${AUDIT_ENABLED ? AUDIT_INTERVAL_MS + "ms" : "off"}, debug ${DEBUG ? "ON" : "off"}).`);
+/**
+ * Live counters for the engine's session state. This exists because the perf harness used to
+ * read `__flipLock.size` out of a vm context, which real ESM has no equivalent for — and because
+ * it is exactly what you want in the console when a live world starts to feel slow.
+ */
+export function stats() {
+    return {
+        active: _active,
+        flipLock: __flipLock.size,
+        lastPos: __lastPos.size,
+        hostCount: __lastHostCount,
+        pendingReconcile: !!_pendingReconcile,
+        auditRunning: !!_auditTimer,
+    };
+}
+
+/** The load banner's text. main.js logs it once the engine is actually active. */
+export function tuningSummary() {
+    return `hysteresis ${HYST_FT}ft, debounce ${FLAP_DEBOUNCE_MS}ms, `
+        + `audit ${AUDIT_ENABLED ? AUDIT_INTERVAL_MS + "ms" : "off"}, debug ${DEBUG ? "ON" : "off"}`;
+}

@@ -13,7 +13,15 @@ entries for the person using the module, not for the diff.
 
 ### Changed
 
-- The engine now lives at `scripts/aura-engine.js` inside the module.
+- The engine now lives at `scripts/reconciler.js` inside the module, with `scripts/main.js`
+  owning the lifecycle.
+- Reloading the client (F5) no longer risks double-registered hooks or a duplicate settings key.
+  Both were re-run hazards specific to a macro; a module loads once and activates once.
+
+### Added
+
+- `api.stats()` reports the engine's live session state — debounce and position map sizes, host
+  count, whether a reconcile is queued and whether the audit loop is running.
 
 ### Removed
 

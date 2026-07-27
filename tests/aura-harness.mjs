@@ -1,17 +1,19 @@
-// Headless regression harness for scripts/aura-engine.js
-// Mocks the Foundry VTT globals the engine depends on (game/canvas/Hooks/etc.),
-// loads the REAL engine source in a vm sandbox, then drives the scenarios that
-// were duplicating buffs / breaking onlyOthers and asserts on the results.
+// Headless regression harness for scripts/reconciler.js
+//
+// Installs the Foundry doubles from mock-foundry.mjs, imports the REAL engine module — the
+// same file Foundry loads — then drives the scenarios that were duplicating buffs / breaking
+// onlyOthers and asserts on the results.
 //
 // Run:  node tests/aura-harness.mjs
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
-import vm from "node:vm";
+import { installFoundryMocks, buff } from "./mock-foundry.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SRC = readFileSync(path.join(__dirname, "..", "scripts", "aura-engine.js"), "utf8");
-const SCOPE = "world";
+// Order matters: static `import` hoists, so the engine has to be pulled in dynamically AFTER
+// the globals exist. It reads game/canvas the moment activate() runs.
+const world = installFoundryMocks();
+const engine = await import("../scripts/reconciler.js");
+
+engine.registerSettings();   // what main.js does in `init`
+engine.activate();           // what main.js does in `ready`
 
 // ---------- tiny test framework ----------
 let pass = 0, fail = 0;
@@ -20,180 +22,16 @@ function assert(cond, msg) {
   else { fail++; console.log(`  ❌ ${msg}`); }
 }
 
-// ---------- mock document model ----------
-let _idc = 0;
-class Item {
-  constructor(data, parent) {
-    this._id = data._id || `item-${++_idc}`;
-    this.id = this._id;
-    this.name = data.name;
-    this.type = data.type;
-    this.system = data.system || {};
-    this.flags = data.flags || {};
-    this.sort = data.sort;
-    this.parent = parent;
-  }
-  getFlag(scope, key) { return this.flags?.[scope]?.[key]; }
-  async setFlag(scope, key, val) { (this.flags[scope] ??= {})[key] = val; return this; }
-  toObject() {
-    return JSON.parse(JSON.stringify({
-      _id: this._id, name: this.name, type: this.type,
-      system: this.system, flags: this.flags, sort: this.sort,
-    }));
-  }
-}
-class ItemCollection {
-  constructor() { this._m = new Map(); }
-  add(it) { this._m.set(it.id, it); }
-  get(id) { return this._m.get(id); }
-  delete(id) { this._m.delete(id); }
-  filter(fn) { return [...this._m.values()].filter(fn); }
-  find(fn) { return [...this._m.values()].find(fn); }
-  some(fn) { return [...this._m.values()].some(fn); }
-  map(fn) { return [...this._m.values()].map(fn); }
-  countByName(n) { return this.filter(i => i.name === n).length; }
-  get contents() { return [...this._m.values()]; }
-  [Symbol.iterator]() { return this._m.values(); }
-}
-class Actor {
-  constructor(id, name) { this.id = id; this.name = name; this.items = new ItemCollection(); }
-  async createEmbeddedDocuments(_type, arr) {
-    const made = [];
-    for (const d of arr) { const it = new Item(JSON.parse(JSON.stringify(d)), this); this.items.add(it); made.push(it); }
-    return made;
-  }
-  async deleteEmbeddedDocuments(_type, ids) { for (const id of ids) this.items.delete(id); return ids; }
-}
-class Token {
-  constructor(id, name, actor, x = 0, y = 0) {
-    this.id = id; this.name = name; this.actor = actor;
-    this.document = { x, y, width: 1, height: 1 };
-    this.object = this;
-  }
-}
-
-// ---------- world state (rebuilt per scenario) ----------
-let world;
-// Fake monotonic clock backing Date.now() inside the sandbox. The engine's per-pair
-// flip debounce (__flipLock) is module-global and survives across scenarios that reuse
-// ids ("host"/"ally") and buff names, so we jump the clock well past FLAP_DEBOUNCE_MS
-// between scenarios to expire stale flip keys; otherwise one scenario's apply/rm flip
-// would suppress an identical key in the next.
-let clock = 1_000_000;
-function freshWorld() {
-  world = { actors: new Map(), tokens: [] };
-  clock += 10_000;
-}
-function addActor(id, name) { const a = new Actor(id, name); world.actors.set(id, a); return a; }
-function addToken(id, name, actor, x = 0, y = 0) { const t = new Token(id, name, actor, x, y); world.tokens.push(t); return t; }
-// Model an UNLINKED token: its actor is a SEPARATE synthetic ActorDelta object that
-// shares the BASE actor's id. game.actors.get(baseId) returns the base (sidebar) actor;
-// token.actor returns the synthetic one — exactly the v13 ActorDelta pitfall this fixes.
-function addUnlinkedToken(tokenId, name, baseActorId, x = 0, y = 0) {
-  if (!world.actors.has(baseActorId)) addActor(baseActorId, name);
-  const synthetic = new Actor(baseActorId, name);
-  return addToken(tokenId, name, synthetic, x, y);
-}
-function buff(name, { active = true, eligible = null, desc = "", flags = {} } = {}) {
-  const f = JSON.parse(JSON.stringify(flags));
-  if (eligible) (f[SCOPE] ??= {}).eligibleActors = eligible;
-  return { name, type: "buff", system: { active, description: { value: desc }, changes: [] }, flags: f };
-}
-
-// ---------- mock Foundry globals ----------
-const hooks = {};
-const sandbox = {
-  console,
-  setTimeout, clearTimeout,
-  // Audit loop registers a timer but must NOT fire mid-test — no-op interval.
-  setInterval: () => 0, clearInterval: () => {},
-  // Deterministic clock for the engine's flip debounce (see `clock` above).
-  Date: { now: () => clock },
-  Promise, JSON, Math, Array, Object, Number, String, Function, RegExp, isNaN, isFinite,
-  structuredClone,
-  duplicate: (x) => JSON.parse(JSON.stringify(x)),
-  hasProperty: (obj, p) => { let c = obj; for (const k of p.split(".")) { if (c == null || !(k in c)) return false; c = c[k]; } return true; },
-  // v13+ namespaced helpers (the macro now calls foundry.utils.* for v14 readiness)
-  foundry: {
-    utils: {
-      duplicate: (x) => JSON.parse(JSON.stringify(x)),
-      hasProperty: (obj, p) => { let c = obj; for (const k of p.split(".")) { if (c == null || !(k in c)) return false; c = c[k]; } return true; },
-      getProperty: (obj, p) => { let c = obj; for (const k of p.split(".")) { if (c == null) return undefined; c = c[k]; } return c; },
-      mergeObject: (a, b) => Object.assign(a, b ?? {}),
-    },
-  },
-  ui: { notifications: { info() {}, warn() {}, error() {} } },
-  ChatMessage: { create: async () => {}, getWhisperRecipients: () => [] },
-  Hooks: {
-    on(name, fn) { (hooks[name] ??= []).push(fn); },
-    off(name, fn) { if (hooks[name]) hooks[name] = hooks[name].filter(f => f !== fn); },
-    once() {},
-  },
-  game: {
-    system: { id: "pf1" },
-    user: { id: "gm1", isGM: true },
-    users: Object.assign(
-      [{ id: "gm1", isGM: true, active: true, name: "GM" }],
-      { get(id) { return this.find(u => u.id === id); } }
-    ),
-    get actors() { return world.actors; }, // a Map — already has .get(id)
-    socket: { emit() {}, on() {}, off() {} },
-    // The engine reads a world setting when building a granted copy, so the sandbox has to
-    // model one. `settings` is the registry Map the macro checks before registering, which is
-    // how it survives being re-run.
-    settings: {
-      settings: new Map(),
-      _values: new Map(),
-      register(ns, key, cfg) {
-        const id = `${ns}.${key}`;
-        if (this.settings.has(id)) throw new Error(`setting ${id} already registered`);
-        this.settings.set(id, cfg);
-        this._values.set(id, cfg.default);
-      },
-      get(ns, key) {
-        const id = `${ns}.${key}`;
-        if (!this.settings.has(id)) throw new Error(`setting ${id} not registered`);
-        return this._values.get(id);
-      },
-      async set(ns, key, val) {
-        const id = `${ns}.${key}`;
-        this._values.set(id, val);
-        const cfg = this.settings.get(id);
-        if (cfg?.onChange) await cfg.onChange(val);
-        return val;
-      },
-    },
-  },
-  canvas: {
-    get tokens() {
-      return {
-        placeables: world.tokens,
-        get: (id) => world.tokens.find(t => t.id === id),
-        controlled: [],
-      };
-    },
-    grid: {
-      size: 100,
-      measureDistance: (p1, p2) => Math.hypot(p1.x - p2.x, p1.y - p2.y) / 100 * 5,
-      // v13 replacement the macro now prefers: distance over a waypoint path
-      measurePath: (pts) => ({ distance: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) / 100 * 5 }),
-    },
-  },
-};
-
-// Initialize world before loading the engine: at load it seeds __lastPos by iterating
-// canvas.tokens.placeables (which reads world.tokens), so world must exist first.
-freshWorld();
-
-const ctx = vm.createContext(sandbox);
-vm.runInContext(SRC, ctx, { filename: "aura-distributor.js" });
-
-const scheduleChanged = () => sandbox.game.pf1LinkedBuffs.aura.scheduleChanged();
-const trackHostBuffs = hooks["updateItem"][0];          // the registered host-buff toggle handler
+// ---------- shorthands over the world + engine ----------
+const { addActor, addToken, addUnlinkedToken } = world;
+const freshWorld = () => world.fresh();
+const scheduleChanged = () => engine.scheduleChanged();
+// The registered host-buff toggle handler, reached exactly as Foundry would reach it.
+const trackHostBuffs = world.handler("updateItem", 0);
 const fireToggle = (item, active) =>
   trackHostBuffs(item, { system: { active } }, {}, "gm1"); // userId === game.user.id
-const moveToken = hooks["moveToken"][0];                // the v13 settled-coords move handler
-const idle = () => sandbox.game.pf1LinkedBuffs.aura.idle(); // await queued reconcile work
+const moveToken = world.handler("moveToken");             // the v13 settled-coords move handler
+const idle = () => engine.idle();                         // await queued reconcile work
 
 // =====================================================================
 // SCENARIOS
@@ -205,7 +43,7 @@ async function run() {
     freshWorld();
     const host = addActor("host", "Host"); const ally = addActor("ally", "Ally");
     addToken("tHost", "Host", host); addToken("tAlly", "Ally", ally);
-    const hb = (await host.createEmbeddedDocuments("Item", [buff("Haste (HA)", { eligible: ["ally"] })]))[0];
+    await host.createEmbeddedDocuments("Item", [buff("Haste (HA)", { eligible: ["ally"] })]);
     await scheduleChanged();
     await scheduleChanged();
     await scheduleChanged();
@@ -269,8 +107,8 @@ async function run() {
     addToken("tHost", "Host", host, 0, 0);
     addToken("tNear", "Near", near, 100, 0);   // 5 ft away
     addToken("tFar", "Far", far, 1000, 0);      // 50 ft away
-    const hb = (await host.createEmbeddedDocuments("Item",
-      [buff("Aura Bless (AB)", { eligible: ["near", "far"], desc: "Aura Range: 30" })]))[0];
+    await host.createEmbeddedDocuments("Item",
+      [buff("Aura Bless (AB)", { eligible: ["near", "far"], desc: "Aura Range: 30" })]);
     await scheduleChanged();
     assert(near.items.countByName("Aura Bless (AB)") === 1, "in-range ally got the buff");
     assert(far.items.countByName("Aura Bless (AB)") === 0, `out-of-range ally did NOT get the buff (got ${far.items.countByName("Aura Bless (AB)")})`);
@@ -299,7 +137,7 @@ async function run() {
     const host = addActor("host", "Host");
     addToken("tHost", "Host", host, 0, 0);
     const allyTok = addUnlinkedToken("tAlly", "Ally", "ally", 100, 0); // 5 ft away, in range
-    const hb = (await host.createEmbeddedDocuments("Item", [buff("Aura Bless (AB)", { eligible: ["ally"], desc: "Aura Range: 30" })]))[0];
+    await host.createEmbeddedDocuments("Item", [buff("Aura Bless (AB)", { eligible: ["ally"], desc: "Aura Range: 30" })]);
     await scheduleChanged();
     assert(allyTok.actor.items.countByName("Aura Bless (AB)") === 1, "in-range unlinked ally got the buff");
     allyTok.document.x = 1000;                 // move to 50 ft, out of the 30 ft aura
@@ -314,10 +152,10 @@ async function run() {
     const host = addActor("host", "Host");
     addToken("tHost", "Host", host, 0, 0);
     const allyTok = addUnlinkedToken("tAlly", "Ally", "ally", 100, 0);
-    const hb = (await host.createEmbeddedDocuments("Item", [buff("Bless (BL)", { eligible: ["ally"] })]))[0];
+    await host.createEmbeddedDocuments("Item", [buff("Bless (BL)", { eligible: ["ally"] })]);
     await scheduleChanged();
     assert(allyTok.actor.items.countByName("Bless (BL)") === 1, "ally has the copy before unschedule");
-    await sandbox.game.pf1LinkedBuffs.gmExec.request("deleteGrantedCopyForActor",
+    await engine.request("deleteGrantedCopyForActor",
       { hostActorId: "host", buffName: "Bless (BL)", actorId: "ally", reason: "unscheduled" });
     assert(allyTok.actor.items.countByName("Bless (BL)") === 0, `deleteGrantedCopyForActor removed the copy (got ${allyTok.actor.items.countByName("Bless (BL)")})`);
   }
@@ -379,7 +217,7 @@ async function run() {
     // Host turns the buff off. The reconciler still cannot see the ally, so only the sweep can.
     hb.system.active = false;
     await scheduleChanged();
-    const res = await sandbox.game.pf1LinkedBuffs.aura.cleanupOrphans();
+    const res = await engine.sweepOrphans();
     assert(ally.items.countByName("Shield (SH)") === 0,
       `cleanupOrphans removed the stale off-scene copy (got ${ally.items.countByName("Shield (SH)")})`);
     assert(res.items === 1, `cleanupOrphans reported 1 removal (got ${res.items})`);
@@ -387,18 +225,18 @@ async function run() {
     // A legitimately-granted copy must survive the sweep.
     // Past the flip debounce first: this scenario already used the apply key for this
     // (host, buff, ally) triple, and the clock is frozen within a scenario.
-    clock += 10_000;
+    world.advanceClock(10_000);
     hb.system.active = true;
     addToken("tAlly2", "Ally", ally);
     await scheduleChanged();
     assert(ally.items.countByName("Shield (SH)") === 1, "ally re-granted the buff on returning");
-    const res2 = await sandbox.game.pf1LinkedBuffs.aura.cleanupOrphans();
+    const res2 = await engine.sweepOrphans();
     assert(ally.items.countByName("Shield (SH)") === 1,
       `sweep left the legitimate copy alone (got ${ally.items.countByName("Shield (SH)")})`);
     assert(res2.items === 0, `sweep reported no removals for a healthy scene (got ${res2.items})`);
   }
 
-  const setLean = (v) => sandbox.game.pf1LinkedBuffs.aura.setLeanCopies(v);
+  const setLean = (v) => engine.setLeanCopies(v);
   const DESC = "<p>Grants a morale bonus.</p><p>Aura Range: 30</p>";
 
   // ---- L: lean copies — description replaced, but range still decided by the HOST ----
@@ -427,7 +265,7 @@ async function run() {
     assert(ally.items.countByName("Aura Bless (AB)") === 0,
       `lean copy still pruned when out of range (got ${ally.items.countByName("Aura Bless (AB)")})`);
 
-    clock += 10_000;
+    world.advanceClock(10_000);
     allyTok.document.x = 100;                  // back in range
     await scheduleChanged();
     assert(ally.items.countByName("Aura Bless (AB)") === 1, "lean copy re-granted on return");
@@ -456,7 +294,7 @@ async function run() {
     assert(/Aura Range: 30/.test(hb.system.description.value), "host still holds its control line");
     assert(ally.items.countByName("Aura Bless (AB)") === 1, "exactly one copy before the rebuild");
 
-    clock += 10_000;
+    world.advanceClock(10_000);
     await setLean(true);                       // onChange triggers rebuildGrantedCopies
     assert(ally.items.countByName("Aura Bless (AB)") === 1,
       `still exactly one copy after rebuild (got ${ally.items.countByName("Aura Bless (AB)")})`);
@@ -464,12 +302,33 @@ async function run() {
     assert(/Granted by Host/.test(copy?.system?.description?.value ?? ""),
       "rebuild converted the existing copy to lean");
 
-    clock += 10_000;
+    world.advanceClock(10_000);
     await setLean(false);                      // and back again
     assert(ally.items.countByName("Aura Bless (AB)") === 1, "still one copy after rebuilding back");
     copy = ally.items.find(i => i.name === "Aura Bless (AB)");
     assert(/Grants a morale bonus/.test(copy?.system?.description?.value ?? ""),
       "rebuild restored the full description");
+  }
+
+  // ---- N: lifecycle — activate() is idempotent and deactivate() really unsubscribes ----
+  // The engine used to unhook a stash of handlers on every load because re-running the macro
+  // double-registered. A module imports once, so the guarantee now has to come from activate()
+  // itself — and this is the test that says so.
+  console.log("\nN) Lifecycle: activate is idempotent, deactivate unsubscribes");
+  {
+    freshWorld();
+    const before = world.hooks["moveToken"].length;
+    engine.activate();                          // already active — must be a no-op
+    assert(world.hooks["moveToken"].length === before, `re-activating registered no second handler (got ${world.hooks["moveToken"].length})`);
+    assert(engine.stats().active === true, "stats reports the engine as active");
+
+    engine.deactivate();
+    assert((world.hooks["moveToken"] ?? []).length === 0, `deactivate removed the move handler (got ${(world.hooks["moveToken"] ?? []).length})`);
+    assert((world.hooks["updateItem"] ?? []).length === 0, "deactivate removed both updateItem handlers");
+    assert(engine.stats().active === false, "stats reports the engine as inactive");
+
+    engine.activate();                          // put it back for anything that follows
+    assert(world.hooks["moveToken"].length === before, "re-activating after deactivate restores exactly one handler");
   }
 
   console.log(`\n${"=".repeat(48)}\nRESULT: ${pass} passed, ${fail} failed\n`);
