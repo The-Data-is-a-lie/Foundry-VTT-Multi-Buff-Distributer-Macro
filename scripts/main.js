@@ -17,11 +17,17 @@ export const MODULE_ID = engine.MODULE_ID;
 Hooks.once("init", () => {
     engine.registerSettings();
 
-    // Where the sheet button may appear. World-scoped: the GM decides for the whole table.
-    // Registered here so it exists before the first sheet renders and reads it.
-    game.settings.register(MODULE_ID, "showSheetButton", {
-        name: "Buff Distributor: button in the sheet header",
-        hint: "Show an Auras button in the actor sheet's title bar.",
+    // Where the sheet buttons may appear. World-scoped: the GM decides for the whole table.
+    // Registered here so they exist before the first sheet renders and reads them.
+    game.settings.register(MODULE_ID, "showTopButton", {
+        name: "Buff Distributor: button at the top of the sheet",
+        hint: "Show a Distribute Buffs button just below the actor sheet's tab bar, visible on every tab.",
+        scope: "world", config: true, type: Boolean, default: true, onChange: rerenderActorSheets,
+    });
+    game.settings.register(MODULE_ID, "showUtilityButton", {
+        name: "Buff Distributor: button in Utility Functions",
+        hint: "Show a Distribute Buffs button at the bottom of the character sheet's Settings "
+            + "tab, under Utility Functions.",
         scope: "world", config: true, type: Boolean, default: true, onChange: rerenderActorSheets,
     });
 
@@ -44,7 +50,7 @@ Hooks.once("init", () => {
 
     // ---- Entry points. All four end up at the same api.openPicker(token). ----
 
-    // Actor sheet header. AppV1 sheets fire renderActorSheet; AppV2 (pf1 on Foundry v13) fires
+    // Actor sheet. AppV1 sheets fire renderActorSheet; AppV2 (pf1 on Foundry v13) fires
     // renderActorSheetV2, and a world can have both kinds open at once.
     for (const hook of ["renderActorSheet", "renderActorSheetV2"]) Hooks.on(hook, onRenderActorSheet);
 
@@ -127,15 +133,19 @@ const api = {
 // they already know:
 //
 //   Token HUD   — unambiguous; you clicked it.
-//   Sheet header— the actor may have several tokens on the scene, or none.
+//   Sheet       — the actor may have several tokens on the scene, or none.
 //   Keybinding  — whatever is controlled.
 //   Macro       — same as the keybinding.
 
-const BUTTON_CLASS = "pf1-buff-distributor-btn";
+// Two classes, not one. The HUD button is a round pf1 `.control-icon`; the sheet buttons are
+// boxed text. Sharing a class would mean the box styling in picker.css landed on the HUD icon
+// and visibly broke it.
+const HUD_BTN_CLASS = "pf1-buff-distributor-btn";
+const SHEET_BTN_CLASS = "pf1-buff-distributor-sheet-btn";
 const TIP = "Choose who this character's aura buffs are distributed to.";
 
-const showSheetButton = () => {
-    try { return game.settings.get(MODULE_ID, "showSheetButton"); } catch { return true; }
+const showing = (key) => {
+    try { return game.settings.get(MODULE_ID, key); } catch { return true; }
 };
 
 // Re-render every open actor sheet so a flipped setting takes effect without reopening. AppV1
@@ -193,11 +203,28 @@ async function openPickerForControlled() {
     ui.notifications.warn("Select the token whose aura buffs you want to distribute.");
 }
 
-// Fires on every (re)render. The button is removed up front and only re-added when enabled,
-// which is what makes turning the setting off actually clear it on the next render.
+function makeSheetButton(actor, label) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = SHEET_BTN_CLASS;
+    btn.title = TIP;
+    // `inert` on the icon mirrors pf1's own buttons — it keeps the <i> from becoming the
+    // click target.
+    btn.innerHTML = `<i class="fa-solid fa-tower-broadcast" inert></i> ${label}`;
+    btn.addEventListener("click", async (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const token = await resolveHostToken(actor);
+        if (token) openPicker(token);
+    });
+    return btn;
+}
+
+// Fires on every (re)render. Both buttons are removed up front and only the enabled ones
+// re-added, which is what makes turning a setting off actually clear one on the next render.
 //
 // Uses app.element (the outer window) rather than the render hook's html argument: AppV1 only
-// hands the inner content there, while .window-header lives on the outer element.
+// hands the inner content there, and one root has to serve both injection sites.
 function onRenderActorSheet(app) {
     try {
         const actor = app?.actor ?? app?.document;
@@ -205,28 +232,28 @@ function onRenderActorSheet(app) {
         const root = app?.element?.jquery ? app.element[0] : app?.element;
         if (!root?.querySelector) return;
 
-        root.querySelector(`.${BUTTON_CLASS}`)?.remove();
-        if (!showSheetButton()) return;
+        root.querySelectorAll(`.${SHEET_BTN_CLASS}`).forEach(el => el.remove());
 
-        const header = root.querySelector(".window-header");
-        if (!header) return;
+        if (showing("showTopButton")) {
+            // pf1's character and NPC sheets have NO .sheet-header: their form's first children
+            // are the tab nav and then <section class="primary-body">. Sitting between the two
+            // keeps the button visible on every tab instead of scrolling away with the content.
+            const nav = root.querySelector("nav.sheet-navigation.tabs");
+            const btn = makeSheetButton(actor, "Distribute Buffs");
+            if (nav) nav.after(btn);
+            else root.querySelector("section.primary-body")?.prepend(btn);
+        }
 
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = BUTTON_CLASS;
-        btn.title = TIP;
-        // `inert` on the icon mirrors pf1's own buttons — it keeps the <i> from becoming the
-        // click target.
-        btn.innerHTML = `<i class="fa-solid fa-tower-broadcast" inert></i> Auras`;
-        btn.addEventListener("click", async (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            const token = await resolveHostToken(actor);
-            if (token) openPicker(token);
-        });
-
-        const title = header.querySelector(".window-title");
-        if (title) title.after(btn); else header.prepend(btn);
+        if (showing("showUtilityButton")) {
+            // The Utility Functions column has no class of its own, but the point-buy button
+            // inside it does — so take that button's parent. Falls back to the column's position
+            // under .base-setup. Absent entirely on sheets with no Settings tab (lite/loot NPCs,
+            // vehicles), in which case we just skip. appendChild is what puts us UNDER Apply
+            // Conditionals when pf1-conditional-applier is also installed.
+            const col = root.querySelector('.tab[data-tab="settings"] button.pointbuy-calculator')?.parentElement
+                     ?? root.querySelector('.tab[data-tab="settings"] .base-setup > div.flexcol:not(.spellbook-usage)');
+            if (col) col.appendChild(makeSheetButton(actor, "Distribute Buffs"));
+        }
     } catch (err) {
         console.error("BUFF DISTRIBUTOR | sheet button error:", err);
     }
@@ -242,10 +269,10 @@ function onRenderTokenHUD(hud, html) {
         const col = root?.querySelector?.(".col.right") ?? root?.querySelector?.(".col.left");
         if (!col) return;
 
-        col.querySelector(`.${BUTTON_CLASS}`)?.remove();
+        col.querySelector(`.${HUD_BTN_CLASS}`)?.remove();
 
         const btn = document.createElement("div");
-        btn.className = `control-icon ${BUTTON_CLASS}`;
+        btn.className = `control-icon ${HUD_BTN_CLASS}`;
         btn.title = TIP;
         btn.innerHTML = `<i class="fa-solid fa-tower-broadcast"></i>`;
         btn.addEventListener("click", (ev) => {
