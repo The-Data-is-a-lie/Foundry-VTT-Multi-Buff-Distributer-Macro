@@ -12,7 +12,16 @@
   ],
   "esmodules": [ "scripts/main.js" ],
   "styles": [ "styles/picker.css" ],
-  "packs": [],
+  "packs": [
+    {
+      "name": "macros",
+      "label": "Aura Distributor",
+      "path": "packs/macros",
+      "type": "Macro",
+      "system": "pf1",
+      "ownership": { "PLAYER": "OBSERVER", "ASSISTANT": "OWNER" }
+    }
+  ],
   "socket": true,
   "relationships": {
     "systems": [

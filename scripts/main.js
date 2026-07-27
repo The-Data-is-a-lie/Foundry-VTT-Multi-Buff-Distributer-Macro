@@ -16,6 +16,33 @@ export const MODULE_ID = engine.MODULE_ID;
 Hooks.once("init", () => {
     engine.registerSettings();
 
+    // Where the sheet button may appear. World-scoped: the GM decides for the whole table.
+    // Registered here so it exists before the first sheet renders and reads it.
+    game.settings.register(MODULE_ID, "showSheetButton", {
+        name: "Aura Distributor: button in the sheet header",
+        hint: "Show an Auras button in the actor sheet's title bar.",
+        scope: "world", config: true, type: Boolean, default: true, onChange: rerenderActorSheets,
+    });
+
+    // ---- Entry points. All four end up at the same api.openPicker(token). ----
+
+    // Actor sheet header. AppV1 sheets fire renderActorSheet; AppV2 (pf1 on Foundry v13) fires
+    // renderActorSheetV2, and a world can have both kinds open at once.
+    for (const hook of ["renderActorSheet", "renderActorSheetV2"]) Hooks.on(hook, onRenderActorSheet);
+
+    // Token HUD — the cleanest match for a token-scoped feature. No host resolution needed at
+    // all: you clicked the token, so that IS the host.
+    Hooks.on("renderTokenHUD", onRenderTokenHUD);
+
+    // No default key (editable: []) so it can never collide with another module or with core —
+    // the user assigns one under Configure Controls. Discovery comes from the visible buttons.
+    game.keybindings.register(MODULE_ID, "openPicker", {
+        name: "Distribute Aura Buffs",
+        hint: "Open the aura recipient picker for the selected token.",
+        editable: [],
+        onDown: () => { openPickerForControlled(); return true; },
+    });
+
     // Published in `init` so anything loading after us can find it during `setup`/`ready`.
     const module = game.modules.get(MODULE_ID);
     if (module) module.api = api;
@@ -70,6 +97,147 @@ const api = {
     request: engine.request,
     servesRequests: engine.servesRequests,
 };
+
+// =====================================================
+// Entry points
+// =====================================================
+//
+// The schedule is written onto a HOST BUFF, and the aura is measured from a HOST TOKEN, so every
+// route into the picker has to end up holding one token. Where they differ is only in how much
+// they already know:
+//
+//   Token HUD   — unambiguous; you clicked it.
+//   Sheet header— the actor may have several tokens on the scene, or none.
+//   Keybinding  — whatever is controlled.
+//   Macro       — same as the keybinding.
+
+const BUTTON_CLASS = "pf1-aura-distributor-btn";
+const TIP = "Choose who this character's aura buffs are distributed to.";
+
+const showSheetButton = () => {
+    try { return game.settings.get(MODULE_ID, "showSheetButton"); } catch { return true; }
+};
+
+// Re-render every open actor sheet so a flipped setting takes effect without reopening. AppV1
+// keeps its windows in ui.windows; AppV2 (v13) tracks them in foundry.applications.instances.
+function rerenderActorSheets() {
+    const apps = [...Object.values(ui.windows ?? {}),
+                  ...(foundry.applications?.instances?.values?.() ?? [])];
+    for (const app of apps) if (app?.actor) app.render(false);
+}
+
+/**
+ * Pick the token an actor's auras should radiate from. One token is the answer; several is a
+ * question only the user can settle; none means there is nothing to measure a range from.
+ */
+async function resolveHostToken(actor) {
+    const tokens = actor?.getActiveTokens?.() ?? [];
+    if (tokens.length === 1) return tokens[0];
+    if (!tokens.length) {
+        ui.notifications.warn(`${actor?.name ?? "That actor"} has no token on this scene, so there is nothing to measure an aura from.`);
+        return null;
+    }
+    return chooseToken(tokens);
+}
+
+function chooseToken(tokens) {
+    const options = tokens
+        .map((t, i) => `<option value="${i}">${foundry.utils.escapeHTML?.(t.name) ?? t.name}</option>`)
+        .join("");
+    return new Promise((resolve) => {
+        new Dialog({
+            title: "Which token is the aura host?",
+            content: `<form><div class="form-group"><label>Token</label>`
+                + `<select name="idx" style="flex:1;">${options}</select></div></form>`,
+            buttons: {
+                ok: {
+                    label: "Open picker",
+                    callback: (html) => resolve(tokens[Number(html.find("[name=idx]").val())] ?? null),
+                },
+                cancel: { label: "Cancel", callback: () => resolve(null) },
+            },
+            default: "ok",
+            close: () => resolve(null),
+        }).render(true);
+    });
+}
+
+/** The keybinding and the compendium macro both land here. */
+async function openPickerForControlled() {
+    const controlled = canvas.tokens?.controlled ?? [];
+    if (controlled.length === 1) return openPicker(controlled[0]);
+    if (controlled.length > 1) {
+        const chosen = await chooseToken(controlled);
+        return chosen ? openPicker(chosen) : undefined;
+    }
+    ui.notifications.warn("Select the token whose aura buffs you want to distribute.");
+}
+
+// Fires on every (re)render. The button is removed up front and only re-added when enabled,
+// which is what makes turning the setting off actually clear it on the next render.
+//
+// Uses app.element (the outer window) rather than the render hook's html argument: AppV1 only
+// hands the inner content there, while .window-header lives on the outer element.
+function onRenderActorSheet(app) {
+    try {
+        const actor = app?.actor ?? app?.document;
+        if (!actor?.items || actor.isOwner === false) return;
+        const root = app?.element?.jquery ? app.element[0] : app?.element;
+        if (!root?.querySelector) return;
+
+        root.querySelector(`.${BUTTON_CLASS}`)?.remove();
+        if (!showSheetButton()) return;
+
+        const header = root.querySelector(".window-header");
+        if (!header) return;
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = BUTTON_CLASS;
+        btn.title = TIP;
+        // `inert` on the icon mirrors pf1's own buttons — it keeps the <i> from becoming the
+        // click target.
+        btn.innerHTML = `<i class="fa-solid fa-tower-broadcast" inert></i> Auras`;
+        btn.addEventListener("click", async (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const token = await resolveHostToken(actor);
+            if (token) openPicker(token);
+        });
+
+        const title = header.querySelector(".window-title");
+        if (title) title.after(btn); else header.prepend(btn);
+    } catch (err) {
+        console.error("AURA DISTRIBUTOR | sheet button error:", err);
+    }
+}
+
+function onRenderTokenHUD(hud, html) {
+    try {
+        const token = hud?.object;
+        if (!token?.actor || token.actor.isOwner === false) return;
+        const root = html?.jquery ? html[0] : html;
+        // The HUD's two button columns. Right is where pf1 keeps its own extras; left is the
+        // fallback if a future layout drops it.
+        const col = root?.querySelector?.(".col.right") ?? root?.querySelector?.(".col.left");
+        if (!col) return;
+
+        col.querySelector(`.${BUTTON_CLASS}`)?.remove();
+
+        const btn = document.createElement("div");
+        btn.className = `control-icon ${BUTTON_CLASS}`;
+        btn.title = TIP;
+        btn.innerHTML = `<i class="fa-solid fa-tower-broadcast"></i>`;
+        btn.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openPicker(token);
+        });
+        col.appendChild(btn);
+    } catch (err) {
+        console.error("AURA DISTRIBUTOR | token HUD button error:", err);
+    }
+}
 
 /**
  * Two engines running at once means duplicated counters and duplicated writes, and it is the
