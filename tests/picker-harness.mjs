@@ -11,7 +11,7 @@
 // Run:  node tests/picker-harness.mjs
 import { Item } from "./mock-foundry.mjs";
 import {
-  UNTAGGED, buffNameMatchesTokenName, groupBuffsForPicker, parseTag,
+  UNTAGGED, buffNameMatchesTokenName, groupBuffsForPicker, parseTag, sectionsToRender,
 } from "../scripts/aura-buff.js";
 
 const SCOPE = "world";
@@ -129,11 +129,59 @@ console.log("\nPreselection is a hint, not a gate");
   // than unreachable.
   assert(g.chips.length === 4, `every tag is offered, not just the preselected one (got ${g.chips.length})`);
 
+  // A token carrying somebody else's tags — a shapeshifter's borrowed forms. Nothing matches its
+  // name, so rather than opening to nothing (or, as it used to, to EVERYTHING including untagged)
+  // it falls back to every real tag it has.
   const s = groupBuffsForPicker(shifter, { name: "shifter_test" });
-  assert(s.preselected.length === 0,
-    `a token whose name matches no buff preselects nothing (got ${s.preselected.join(", ")})`);
+  assert(JSON.stringify([...s.preselected].sort()) === JSON.stringify(["CHAD", "TAD"]),
+    `a token whose name matches no buff preselects every real tag it has (got ${s.preselected.join(", ")})`);
+  assert(!s.preselected.includes(UNTAGGED), "and still never untagged");
   assert(s.groups.find(x => x.always)?.buffs.length === 2,
     "and both of its schedules are still shown, because SCHEDULED ignores preselection entirely");
+}
+
+console.log("\nUntagged is never preselected, even when it is all there is");
+{
+  const onlyUntagged = actorWith(buff("Plain buff one"), buff("Plain buff two"));
+  const g = groupBuffsForPicker(onlyUntagged, { name: "Nobody Special" });
+  assert(g.chips.length === 1 && g.chips[0].tag === UNTAGGED,
+    `the only chip offered is untagged (got ${g.chips.map(c => c.tag).join(", ")})`);
+  assert(g.preselected.length === 0,
+    `preselected is still empty (got ${g.preselected.join(", ")})`);
+  // The consequence, and the point: this actor opens to an empty list and a message naming the
+  // chip. Distributing a buff nobody bothered to tag stays a deliberate click.
+  assert(sectionsToRender(g, new Set(g.preselected), "").length === 0,
+    "so nothing renders until that chip is clicked");
+  assert(sectionsToRender(g, new Set([UNTAGGED]), "").flatMap(s2 => s2.buffs).length === 2,
+    "and clicking it shows both buffs");
+}
+
+console.log("\nsectionsToRender: chips filter, SCHEDULED is never its business");
+{
+  const g = groupBuffsForPicker(chad, { name: "Chad" });
+
+  // The rule this whole change turns on. It used to be the inverse — an empty set meant "no
+  // filter", which is how a token matching no tag opened to every buff on the sheet.
+  assert(sectionsToRender(g, new Set(), "").length === 0,
+    "no active chip renders no tag group");
+  assert(sectionsToRender(g, new Set(["CHAD"]), "").map(s2 => s2.title).join() === "CHAD",
+    "one active chip renders exactly that group");
+  assert(sectionsToRender(g, new Set(["CHAD", "TAD"]), "").length === 2,
+    "two active chips render two groups");
+
+  // Never SCHEDULED — that group is the caller's to prepend, so no filter written here can drop it.
+  assert(sectionsToRender(g, new Set(["CHAD", "STATS", "TAD", UNTAGGED]), "")
+    .every(s2 => s2.title !== "SCHEDULED"), "the SCHEDULED group is never returned by the filter");
+  // ...and a scheduled buff is not repeated inside its own tag group either.
+  assert(!sectionsToRender(g, new Set(["CHAD"]), "").flatMap(s2 => s2.buffs)
+    .some(b => b.name === "(CHAD) Buff #3"), "a scheduled buff is not listed twice");
+
+  assert(sectionsToRender(g, new Set(["CHAD"]), "counta").flatMap(s2 => s2.buffs).length === 1,
+    "search narrows within an active chip");
+  assert(sectionsToRender(g, new Set(["CHAD"]), "zzz").length === 0,
+    "a search matching nothing yields no group");
+  assert(sectionsToRender(g, new Set(["STATS"]), "counta").length === 0,
+    "search cannot reach into a chip that is switched off");
 }
 
 console.log("\nbuffNameMatchesTokenName kept verbatim");

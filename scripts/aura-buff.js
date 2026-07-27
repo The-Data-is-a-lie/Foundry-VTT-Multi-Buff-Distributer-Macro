@@ -183,13 +183,46 @@ export function groupBuffsForPicker(actor, token) {
     if (scheduled.length) groups.push({ tag: "SCHEDULED", always: true, buffs: scheduled });
     for (const tag of tags) groups.push({ tag, always: false, buffs: byTag.get(tag) });
 
-    // Which chips start switched on. UNTAGGED is never preselected, so the default view is the
-    // same set the old name filter produced — the change is that everything else is one click
-    // away instead of unreachable.
-    const preselected = tags.filter(tag =>
-        tag !== UNTAGGED && byTag.get(tag).some(b => buffNameMatchesTokenName(b.name, token?.name)));
+    // Which chips start switched on, in order of preference:
+    //
+    //   1. tags with a buff whose name resembles the token's — the old filter's own rule, so the
+    //      default view for a normally-tagged character is what it has always been;
+    //   2. failing that, EVERY real tag. A character carrying somebody else's tag — a
+    //      shapeshifter's borrowed forms — should still see its buffs rather than open to nothing.
+    //
+    // UNTAGGED is never preselected under any circumstance, not even when it is the only chip the
+    // actor has. Distributing a buff nobody bothered to tag stays a deliberate click, and the
+    // empty state names the chip to click. Anything already SCHEDULED shows regardless.
+    const realTags = tags.filter(tag => tag !== UNTAGGED);
+    const matched = realTags.filter(tag =>
+        byTag.get(tag).some(b => buffNameMatchesTokenName(b.name, token?.name)));
+    const preselected = matched.length ? matched : realTags;
 
     return { chips, groups, scheduled, preselected, total: candidates.length };
+}
+
+/**
+ * Which of `grouping`'s TAG groups to render, given the active chips and the search box.
+ *
+ * Deliberately never returns the SCHEDULED group: that one is unconditional, and leaving it to
+ * the caller means no filter written here can ever hide a live distribution by accident.
+ *
+ * An empty `activeChips` means "show nothing", NOT "show everything". The inverse used to be
+ * true, and it is how a token whose name matched no tag opened to every buff on the sheet,
+ * untagged included.
+ */
+export function sectionsToRender(grouping, activeChips, query = "") {
+    const q = String(query ?? "").trim().toLowerCase();
+    const alreadyShown = new Set(grouping.scheduled.map(b => b.id));
+    const out = [];
+    for (const g of grouping.groups) {
+        if (g.always) continue;
+        if (!activeChips.has(g.tag)) continue;
+        let buffs = g.buffs.filter(b => !alreadyShown.has(b.id));
+        if (q) buffs = buffs.filter(b => (b.name ?? "").toLowerCase().includes(q));
+        if (buffs.length) out.push({ title: g.tag, always: false, buffs });
+    }
+    return out;
 }
 
 /**

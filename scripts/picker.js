@@ -14,7 +14,8 @@
 //     in.
 
 import {
-  FLAG_SCOPE, eligibleOf, getAuraRange, groupBuffsForPicker, isBuffActive, parseTag,
+  FLAG_SCOPE, UNTAGGED, eligibleOf, getAuraRange, groupBuffsForPicker, isBuffActive, parseTag,
+  sectionsToRender as tagSections,
 } from "./aura-buff.js";
 import { request, scheduleChanged } from "./reconciler.js";
 
@@ -64,25 +65,16 @@ export async function openPicker(hostToken = null) {
   let buffQuery = "";
 
   function sectionsToRender() {
-    const q = buffQuery.trim().toLowerCase();
     const out = [];
 
     // THE INVARIANT. Anything with a live schedule is rendered first and unconditionally —
     // chips off, search text that matches nothing, does not matter. The picker is the only way
-    // to revoke a distribution, so a filter that can hide one is a trapdoor.
+    // to revoke a distribution, so a filter that can hide one is a trapdoor. Keeping it here
+    // rather than inside tagSections() is what makes it impossible to filter away by accident.
     if (grouping.scheduled.length) {
       out.push({ title: "SCHEDULED", always: true, buffs: grouping.scheduled });
     }
-    const alreadyShown = new Set(grouping.scheduled.map(b => b.id));
-
-    for (const g of grouping.groups) {
-      if (g.always) continue;
-      // No chips picked means no filter, not an empty list.
-      if (activeChips.size && !activeChips.has(g.tag)) continue;
-      let buffs = g.buffs.filter(b => !alreadyShown.has(b.id));
-      if (q) buffs = buffs.filter(b => (b.name ?? "").toLowerCase().includes(q));
-      if (buffs.length) out.push({ title: g.tag, always: false, buffs });
-    }
+    out.push(...tagSections(grouping, activeChips, buffQuery));
     return out;
   }
 
@@ -491,8 +483,13 @@ export async function openPicker(hostToken = null) {
           return;
         }
         if (!sections.length) {
-          $togglePane.html(`<div class="muted">No buffs match the current tags and search. `
-            + `Anything already scheduled would still be listed here.</div>`);
+          // Two different situations, and telling them apart is the whole point. No chip on is
+          // what an untagged-only character opens to — say which chip to click rather than
+          // implying there is nothing here.
+          $togglePane.html(`<div class="muted">${activeChips.size
+            ? `No buffs match the selected tags and search. Anything already scheduled would still be listed here.`
+            : `No tag is selected. Click a chip above — including <b>${esc(UNTAGGED)}</b> — to show its buffs.`
+          }</div>`);
           return;
         }
 
