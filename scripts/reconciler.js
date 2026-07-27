@@ -593,10 +593,29 @@ async function reconcileAll() {
 // permanently slower to prepare. GM-invoked, batched one delete per actor.
 //
 // game.actors is a Collection in Foundry but a plain Map in the test harness — read both.
-function allActors() {
+export function allActors() {
     const c = game.actors;
     if (!c) return [];
     return c.contents ?? (typeof c.values === "function" ? [...c.values()] : []);
+}
+
+/**
+ * Every actor that could be HOLDING a granted copy: sidebar actors, plus the synthetic actors of
+ * unlinked tokens on every scene (those live in scene data, not in game.actors, and share their
+ * base actor's id).
+ *
+ * cleanupOrphans and the schedules overview are the two callers — a write model and a read
+ * model over the same walk, which is why it is worth a name.
+ */
+export function allCopyHolders() {
+    const targets = new Map();
+    for (const a of allActors()) targets.set(`actor:${a.id}`, a);
+    for (const scene of (game.scenes ?? [])) {
+        for (const td of (scene.tokens ?? [])) {
+            if (td.actor) targets.set(`token:${scene.id}:${td.id}`, td.actor);
+        }
+    }
+    return [...targets.values()];
 }
 
 async function cleanupOrphans({ dryRun = false } = {}) {
@@ -617,18 +636,8 @@ async function cleanupOrphans({ dryRun = false } = {}) {
         }
     }
 
-    // Every actor that might hold granted copies: sidebar actors, plus the synthetic actors of
-    // unlinked tokens on every scene (those live in scene data, not in game.actors).
-    const targets = new Map();
-    for (const a of allActors()) targets.set(`actor:${a.id}`, a);
-    for (const scene of (game.scenes ?? [])) {
-        for (const td of (scene.tokens ?? [])) {
-            if (td.actor) targets.set(`token:${scene.id}:${td.id}`, td.actor);
-        }
-    }
-
     let actorsTouched = 0, itemsRemoved = 0;
-    for (const actor of targets.values()) {
+    for (const actor of allCopyHolders()) {
         const ids = [];
         for (const item of actor.items) {
             const link = linkOf(item);

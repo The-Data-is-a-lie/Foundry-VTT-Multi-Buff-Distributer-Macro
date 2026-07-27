@@ -146,3 +146,23 @@
   .pf1-aura-picker .scroll { max-height: 320px; }
   .pf1-aura-picker .toggleScroll { max-height: 620px; }
 }
+
+/* ---- Live schedules overview ---- */
+.pf1-aura-overview table { width: 100%; border-collapse: collapse; font-size: 0.95em; }
+.pf1-aura-overview th,
+.pf1-aura-overview td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  vertical-align: top;
+}
+.pf1-aura-overview th {
+  font-size: 0.78em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+.pf1-aura-overview .num { text-align: right; white-space: nowrap; }
+.pf1-aura-overview .muted { opacity: .75; font-size: 0.85em; }
+.pf1-aura-overview .summary { margin-top: 8px; }
+.pf1-aura-overview .revokeBtn { width: auto; line-height: 1.4; padding: 0 8px; }

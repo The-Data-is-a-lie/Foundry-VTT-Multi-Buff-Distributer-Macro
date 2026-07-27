@@ -31,6 +31,10 @@ entries for the person using the module, not for the diff.
 - Four ways to open the picker: an **Auras** button on the token HUD, one in the actor sheet's
   title bar (behind a world setting, on by default), a keybinding that ships with no default key,
   and a **Distribute Aura Buffs** macro in the module's own compendium.
+- **Live schedules** panel, GM-only, from the module's settings or `api.openOverview()`. Every
+  distribution in the world on one screen — host, buff, range, who is scheduled, how many copies
+  are actually out there — with a revoke button per row. This is the guarantee that nothing can
+  be distributed without being visible somewhere.
 - **Tag chips** in the picker. Buffs are grouped by their `(TAG)`, with the tag matching the host
   token preselected — so the default view is what you are used to, and every other tag on the
   actor is one click away instead of unreachable. A search box filters by buff name.

@@ -11,6 +11,7 @@ import { installFoundryMocks, buff } from "./mock-foundry.mjs";
 // the globals exist. It reads game/canvas the moment activate() runs.
 const world = installFoundryMocks();
 const engine = await import("../scripts/reconciler.js");
+const overview = await import("../scripts/overview.js");
 
 engine.registerSettings();   // what main.js does in `init`
 engine.activate();           // what main.js does in `ready`
@@ -351,6 +352,59 @@ async function run() {
     const second = await engine.migrateSettings();
     assert(second.migrated === false, `second run is a no-op (got ${JSON.stringify(second)})`);
     assert(engine.getLeanCopies() === false, "the user's later choice survives a reload");
+  }
+
+  // ---- P: the live-schedules read model, and revoking from it ----
+  // This is the backstop for "nothing can be distributed without being visible somewhere": the
+  // picker shows one host and needs you to know which host to look at, this shows the world.
+  console.log("\nP) liveSchedules lists every distribution, and a revoke really removes it");
+  {
+    freshWorld();
+    const host = addActor("host", "Host");
+    const other = addActor("other", "Other Host");
+    const ally = addActor("ally", "Ally");
+    const ally2 = addActor("ally2", "Ally Two");
+    addToken("tHost", "Host", host, 0, 0);
+    addToken("tOther", "Other Host", other, 100, 0);
+    addToken("tAlly", "Ally", ally, 100, 0);
+    addToken("tAlly2", "Ally Two", ally2, 200, 0);
+
+    const hb = (await host.createEmbeddedDocuments("Item",
+      [buff("(HOST) Bless", { eligible: ["ally", "ally2"], desc: "Aura Range: 30" })]))[0];
+    await other.createEmbeddedDocuments("Item",
+      [buff("(OTHER) Haste", { eligible: ["ally"] })]);
+    // Not a schedule: an unscheduled buff, and a counter the engine generated.
+    await host.createEmbeddedDocuments("Item", [buff("(HOST) Private", {})]);
+    await host.createEmbeddedDocuments("Item",
+      [buff("(HOST) Bless (Host Counter)", { flags: { world: { counterOf: hb.id } } })]);
+    await scheduleChanged();
+
+    let view = overview.liveSchedules();
+    assert(view.schedules.length === 2, `two schedules across two hosts (got ${view.schedules.length})`);
+    assert(view.schedules.every(s => s.buffName !== "(HOST) Private"), "an unscheduled buff is not a schedule");
+    assert(view.schedules.every(s => !s.buffName.includes("Host Counter")), "an engine counter is not a schedule");
+
+    const blessRow = view.schedules.find(s => s.buffName === "(HOST) Bless");
+    assert(blessRow.hostName === "Host", `the row names its host (got ${blessRow.hostName})`);
+    assert(blessRow.range === 30, `and its range (got ${blessRow.range})`);
+    assert(blessRow.recipients.length === 2, `and who is scheduled (got ${blessRow.recipients.length})`);
+    assert(blessRow.recipients.map(r => r.name).sort().join(",") === "Ally,Ally Two",
+      "recipients are resolved to names, not left as ids");
+    assert(blessRow.live === 2, `and how many copies are actually out there (got ${blessRow.live})`);
+    assert(view.grantedCopies === 3, `total granted copies across the world (got ${view.grantedCopies})`);
+
+    // Revoke: clear the schedule AND take back the copies it handed out.
+    await engine.request("setSchedule", { hostActorId: "host", buffId: blessRow.buffId, eligibleIds: [] });
+    for (const r of blessRow.recipients) {
+      await engine.request("unschedule", { hostActorId: "host", buffName: blessRow.buffName, actorId: r.id });
+    }
+    await scheduleChanged();
+
+    view = overview.liveSchedules();
+    assert(view.schedules.length === 1, `the revoked schedule is gone (got ${view.schedules.length})`);
+    assert(ally.items.countByName("(HOST) Bless") === 0, "and its copy was removed from the first recipient");
+    assert(ally2.items.countByName("(HOST) Bless") === 0, "and from the second");
+    assert(ally.items.countByName("(OTHER) Haste") === 1, "the OTHER host's unrelated schedule is untouched");
   }
 
   console.log(`\n${"=".repeat(48)}\nRESULT: ${pass} passed, ${fail} failed\n`);

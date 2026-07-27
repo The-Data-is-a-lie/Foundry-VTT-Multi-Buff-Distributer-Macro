@@ -10,6 +10,7 @@
 
 import * as engine from "./reconciler.js";
 import { openPicker } from "./picker.js";
+import { liveSchedules, openOverview } from "./overview.js";
 
 export const MODULE_ID = engine.MODULE_ID;
 
@@ -23,6 +24,23 @@ Hooks.once("init", () => {
         hint: "Show an Auras button in the actor sheet's title bar.",
         scope: "world", config: true, type: Boolean, default: true, onChange: rerenderActorSheets,
     });
+
+    // A button in the module's settings section that opens the live-schedules panel. A settings
+    // MENU rather than a setting, because there is nothing to store: it is a viewer. The launcher
+    // is the smallest thing Foundry accepts here — SettingsConfig only ever calls render(true) on
+    // it — and it is guarded because that is an implementation detail of core's settings sheet.
+    try {
+        game.settings.registerMenu(MODULE_ID, "schedulesOverview", {
+            name: "Live aura schedules",
+            label: "Show live schedules",
+            hint: "Everything this module is currently distributing, across the whole world, with a revoke button per row.",
+            icon: "fa-solid fa-tower-broadcast",
+            restricted: true,
+            type: class { render() { openOverview(); return this; } },
+        });
+    } catch (e) {
+        console.warn("AURA DISTRIBUTOR | could not register the schedules settings menu", e);
+    }
 
     // ---- Entry points. All four end up at the same api.openPicker(token). ----
 
@@ -65,8 +83,10 @@ Hooks.once("ready", async () => {
 
 // The module's public surface: game.modules.get("pf1-aura-distributor").api
 const api = {
-    // The picker
+    // The picker, and the world-wide view of what it has scheduled
     openPicker,
+    openOverview,
+    liveSchedules,
 
     // Reading buff metadata
     getAuraRange: engine.getAuraRange,
