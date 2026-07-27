@@ -1,5 +1,5 @@
 // =====================================================
-// GM BROKER — "run this on a GM client"
+// GM BROKER — "run this on a GM client, and tell me what happened"
 // =====================================================
 //
 // Foundry only lets a GM mutate an actor somebody else owns, so every cross-actor write in this
@@ -12,18 +12,27 @@
 // The vocabulary is INTENTS, not document operations. "setSchedule" crosses the wire;
 // "createItems" does not, because every caller of it is already GM-side.
 //
+// FAILURE IS REPORTED, NOT SWALLOWED. The old request() returned {ok:true} unconditionally —
+// including when no GM was connected and nothing had happened at all. Under a model where any
+// player can put a buff on anyone, every cross-actor write needs a GM client, so "no GM
+// connected" has to be visible rather than silent. request() therefore rejects on a handler
+// throw, on timeout, and immediately when there is no GM to serve it.
+//
 // Hand-rolled rather than socketlib: that would become a hard `relationships.requires` every
 // player has to install, plus a load-order dependency on socketlib.ready, to provide one
 // request/response pattern over four actions.
+//
+// Protocol on the module's own channel:
+//   { t:"req", rid, action, data, from }   served only by the client where servesRequests()
+//   { t:"res", rid, to, ok, result|error } ignored unless `to` is us
 
-/**
- * @param {object}  opts
- * @param {string}  opts.channel   socket channel, e.g. "module.pf1-aura-distributor"
- * @param {object}  opts.handlers  action name -> async (data, ctx) => result
- * @returns {{activate: Function, deactivate: Function, request: Function, servesRequests: Function}}
- */
-export function createBroker({ channel, handlers }) {
+/** Thrown (as `error.name`) when a request cannot be served because no GM is connected. */
+export const NO_ACTIVE_GM = "NoActiveGM";
+
+export function createBroker({ channel, handlers, timeoutMs = 10_000 }) {
     let onMessage = null;
+    /** rid -> { resolve, reject, timer } for requests we are waiting on. */
+    const pending = new Map();
 
     /**
      * Is THIS client the one that executes? Core designates exactly one active GM, which is what
@@ -41,53 +50,95 @@ export function createBroker({ channel, handlers }) {
         return game.users.some(u => u.isGM && u.active);
     }
 
+    function fail(name, message) {
+        const e = new Error(message);
+        e.name = name;
+        return e;
+    }
+
     /**
-     * Ask for `action` to be performed on a GM client.
+     * Ask for `action` to be performed on a GM client, and resolve with what it returned.
      *
-     * On the serving GM this invokes the handler directly and resolves with its return value —
-     * one code path, no round trip. Everyone else emits and gets the same fire-and-forget
-     * {ok:true} the macro version returned; the next commit turns that into a real ack.
+     * On the serving GM the handler is invoked directly — one code path, no round trip. Anyone
+     * else emits and awaits the answering `res` message, so a player's caller sees the GM's
+     * authoritative result rather than an optimistic guess about it.
      */
     async function request(action, data = {}) {
         const handler = handlers[action];
-        if (!handler) throw new Error(`AURA DISTRIBUTOR | unknown broker action "${action}"`);
+        if (!handler) throw fail("UnknownAction", `unknown broker action "${action}"`);
 
-        if (servesRequests()) {
-            const result = await handler(data, { from: game.user.id, local: true });
-            return { ok: true, result };
-        }
+        if (servesRequests()) return handler(data, { from: game.user.id, local: true });
 
         if (!anyGmOnline()) {
-            // Still fire-and-forget at this commit, but say so rather than claiming success.
-            console.warn(`AURA DISTRIBUTOR | no GM connected; "${action}" cannot be performed`);
-            return { ok: false, error: "NoActiveGM" };
+            throw fail(NO_ACTIVE_GM, `no GM is connected, so "${action}" cannot be performed`);
         }
 
-        game.socket.emit(channel, { t: "req", action, data, from: game.user.id });
-        return { ok: true };
+        const rid = foundry.utils.randomID();
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                pending.delete(rid);
+                reject(fail("Timeout", `no GM answered "${action}" within ${timeoutMs}ms`));
+            }, timeoutMs);
+            pending.set(rid, { resolve, reject, timer });
+            game.socket.emit(channel, { t: "req", rid, action, data, from: game.user.id });
+        });
+    }
+
+    function settle(rid, ok, payload) {
+        const p = pending.get(rid);
+        if (!p) return;                      // already timed out, or never ours
+        pending.delete(rid);
+        clearTimeout(p.timer);
+        if (ok) p.resolve(payload);
+        else p.reject(fail(payload?.name || "BrokerError", payload?.message || "GM-side action failed"));
+    }
+
+    async function serve(msg) {
+        const handler = handlers[msg.action];
+        const reply = (ok, body) =>
+            game.socket.emit(channel, { t: "res", rid: msg.rid, to: msg.from, ok, ...body });
+
+        if (!handler) return reply(false, { error: { name: "UnknownAction", message: `unknown action "${msg.action}"` } });
+        try {
+            const result = await handler(msg.data ?? {}, { from: msg.from, local: false });
+            reply(true, { result });
+        } catch (e) {
+            console.warn(`AURA DISTRIBUTOR | broker action "${msg.action}" failed`, e);
+            // Error objects do not survive the socket, so send the two fields that matter.
+            reply(false, { error: { name: e?.name ?? "Error", message: e?.message ?? String(e) } });
+        }
     }
 
     function activate() {
         if (onMessage) return;
-        onMessage = async (msg) => {
-            if (msg?.t !== "req" || !msg.action) return;
-            if (!servesRequests()) return;              // exactly one client executes
-            const handler = handlers[msg.action];
-            if (!handler) return;
-            try {
-                await handler(msg.data ?? {}, { from: msg.from, local: false });
-            } catch (e) {
-                console.warn(`AURA DISTRIBUTOR | broker action "${msg.action}" failed`, e);
+        onMessage = (msg) => {
+            if (!msg?.t) return;
+            // A request: exactly one client answers it, and it is never the sender's own echo.
+            if (msg.t === "req") {
+                if (!msg.action || !servesRequests()) return;
+                return serve(msg);
+            }
+            // A response: only the client that asked cares.
+            if (msg.t === "res" && msg.to === game.user.id) {
+                settle(msg.rid, msg.ok === true, msg.ok === true ? msg.result : msg.error);
             }
         };
         game.socket.on(channel, onMessage);
     }
 
     function deactivate() {
-        if (!onMessage) return;
-        try { game.socket.off(channel, onMessage); } catch (e) { /* never registered */ }
-        onMessage = null;
+        if (onMessage) {
+            try { game.socket.off(channel, onMessage); } catch (e) { /* never registered */ }
+            onMessage = null;
+        }
+        // Anything still in flight can never be answered now — reject rather than leak a promise
+        // that never settles.
+        for (const [rid, p] of pending) {
+            clearTimeout(p.timer);
+            p.reject(fail("Deactivated", "the aura distributor was deactivated before the GM answered"));
+            pending.delete(rid);
+        }
     }
 
-    return { activate, deactivate, request, servesRequests };
+    return { activate, deactivate, request, servesRequests, get inFlight() { return pending.size; } };
 }

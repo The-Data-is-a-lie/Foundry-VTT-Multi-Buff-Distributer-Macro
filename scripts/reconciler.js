@@ -935,6 +935,8 @@ export function stats() {
         hostCount: __lastHostCount,
         pendingReconcile: !!_pendingReconcile,
         auditRunning: !!_auditTimer,
+        servesRequests: broker.servesRequests(),
+        brokerInFlight: broker.inFlight,
     };
 }
 

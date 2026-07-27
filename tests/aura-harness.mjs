@@ -158,7 +158,7 @@ async function run() {
     const res = await engine.request("unschedule",
       { hostActorId: "host", buffName: "Bless (BL)", actorId: "ally" });
     assert(allyTok.actor.items.countByName("Bless (BL)") === 0, `unschedule removed the copy (got ${allyTok.actor.items.countByName("Bless (BL)")})`);
-    assert(res.result?.removed === 1, `and reports how many it removed (got ${JSON.stringify(res)})`);
+    assert(res.removed === 1, `and reports how many it removed (got ${JSON.stringify(res)})`);
   }
 
   // ---- I: hysteresis — the (range, range+HYST] band neither prunes existing nor adds new ----
