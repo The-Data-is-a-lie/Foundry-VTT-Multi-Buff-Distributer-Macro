@@ -85,6 +85,113 @@ export function hasOnlyOthers(item) {
     return text.includes("onlyothers");
 }
 
+// ---- Tags, and what the picker shows -------------------------------------------------------
+//
+// A parenthesised all-caps tag in the buff's name — `(CHAD) Buff #3`, or `Bless (BLESS)` — is the
+// table's own "I meant to share this" marker. It is a naming convention with no schema behind it,
+// which is exactly why it lives in this file with the rest of the encoding.
+
+/** The bucket buffs with no tag fall into. Deliberately not a valid tag, so it can never clash. */
+export const UNTAGGED = "(untagged)";
+
+/**
+ * The tag in a buff's name, or null. First match anywhere, NOT just leading: the README documents
+ * the trailing form `Bless (BLESS)` and the live world uses the leading form `(CHAD) Buff #3`,
+ * and both have to keep working.
+ */
+export function parseTag(name) {
+    const m = /\(([A-Z]+)\)/.exec(String(name ?? ""));
+    return m ? m[1] : null;
+}
+
+function normalizeNameForMatch(name) {
+    return String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+/**
+ * Does this buff's name look like it belongs to this token? Kept VERBATIM from the picker, where
+ * it used to be a hard filter — one of three rules ANDed together to decide what you were even
+ * allowed to see. It is a hint now: it picks which tag chip starts switched on, and nothing else.
+ *
+ * As a gate it was wrong in both directions. One actor legitimately holds buffs for several
+ * identities (a shapeshifter's forms, a summoner's eidolon), and its "no 'counter' in the name"
+ * rule hid any innocent buff whose name happened to contain the word — including, in the live
+ * world, a `(COUNTER) Aid Another` with eight recipients that could not be revoked because it
+ * could not be seen.
+ */
+export function buffNameMatchesTokenName(buffName, tokenName) {
+    let cleanBuffName = String(buffName || "").replace(/\s*\([^)]*\)\s*$/i, "").toLowerCase();
+    let normalizedToken = normalizeNameForMatch(tokenName);
+    let normalizedBuff = normalizeNameForMatch(cleanBuffName);
+    if (!normalizedBuff || !normalizedToken) return false;
+
+    if (normalizedToken.includes(normalizedBuff)) return true;
+    let words = cleanBuffName.split(/[^a-z0-9]+/).filter(w => w.length >= 3);
+    return words.some(word => normalizedToken.includes(word));
+}
+
+/**
+ * Everything the picker needs to draw its buff list, for one host.
+ *
+ * Two exclusions, and both are by FLAG rather than by name, because the engine writes those flags
+ * itself and they cannot be wrong:
+ *
+ *   counterOf — an engine-generated Host Counter. Distributing one would cancel the buff for
+ *               everybody, which is why the reconciler skips them too.
+ *   link      — a copy this actor RECEIVED from someone else's aura. Not theirs to share, and
+ *               newly necessary: a list that no longer filters by name would otherwise show every
+ *               granted copy the character is currently holding.
+ *
+ * @returns {{chips: Array, groups: Array, scheduled: Array, preselected: Array, total: number}}
+ *   `groups[0]` is the SCHEDULED group when anything is scheduled. It carries `always: true`,
+ *   and the picker must render it whatever the chips and the search box say — a distribution you
+ *   cannot see is a distribution you cannot revoke.
+ */
+export function groupBuffsForPicker(actor, token) {
+    const candidates = [];
+    for (const item of (actor?.items ?? [])) {
+        if (item.type !== "buff") continue;
+        if (counterOfId(item)) continue;
+        if (linkOf(item)) continue;
+        candidates.push(item);
+    }
+
+    const scheduled = candidates.filter(isScheduled);
+
+    const byTag = new Map();
+    for (const item of candidates) {
+        const tag = parseTag(item.name) ?? UNTAGGED;
+        if (!byTag.has(tag)) byTag.set(tag, []);
+        byTag.get(tag).push(item);
+    }
+
+    // Untagged last; real tags alphabetical. Stable, so the chip row does not reshuffle itself
+    // between renders.
+    const tags = [...byTag.keys()].sort((a, b) => {
+        if (a === UNTAGGED) return 1;
+        if (b === UNTAGGED) return -1;
+        return a.localeCompare(b);
+    });
+
+    const chips = tags.map(tag => ({
+        tag,
+        count: byTag.get(tag).length,
+        scheduled: byTag.get(tag).filter(isScheduled).length,
+    }));
+
+    const groups = [];
+    if (scheduled.length) groups.push({ tag: "SCHEDULED", always: true, buffs: scheduled });
+    for (const tag of tags) groups.push({ tag, always: false, buffs: byTag.get(tag) });
+
+    // Which chips start switched on. UNTAGGED is never preselected, so the default view is the
+    // same set the old name filter produced — the change is that everything else is one click
+    // away instead of unreachable.
+    const preselected = tags.filter(tag =>
+        tag !== UNTAGGED && byTag.get(tag).some(b => buffNameMatchesTokenName(b.name, token?.name)));
+
+    return { chips, groups, scheduled, preselected, total: candidates.length };
+}
+
 /**
  * `Aura Range: N` and the `onlyothers` marker are instructions to THIS engine, not information
  * for whoever ends up holding the buff — a recipient reading "Aura Range: 60" on their own copy

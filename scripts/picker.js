@@ -13,30 +13,15 @@
 //   * top-level `return`s, which are only legal inside the function wrapper Foundry runs a macro
 //     in.
 
-import { FLAG_SCOPE, getAuraRange, isBuffActive } from "./aura-buff.js";
+import {
+  FLAG_SCOPE, eligibleOf, getAuraRange, groupBuffsForPicker, isBuffActive, parseTag,
+} from "./aura-buff.js";
 import { request, scheduleChanged } from "./reconciler.js";
 
 const BOUNDS_KEY = "multBuffPickerBoundsV27";
 
-let TAG_RE = /\([A-Z]+\)/;
-
-function normalizeNameForMatch(name) {
-  return String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
-}
-
-function buffNameMatchesTokenName(buffName, tokenName) {
-  let cleanBuffName = String(buffName || "").replace(/\s*\([^)]*\)\s*$/i, "").toLowerCase();
-  let normalizedToken = normalizeNameForMatch(tokenName);
-  let normalizedBuff = normalizeNameForMatch(cleanBuffName);
-  if (!normalizedBuff || !normalizedToken) return false;
-
-  // Exclude buffs with "counter" in the name (case-insensitive)
-  if (cleanBuffName.includes("counter")) return false;
-
-  if (normalizedToken.includes(normalizedBuff)) return true;
-  let words = cleanBuffName.split(/[^a-z0-9]+/).filter(w => w.length >= 3);
-  return words.some(word => normalizedToken.includes(word));
-}
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 /**
  * Open the picker for a host token.
@@ -67,18 +52,42 @@ export async function openPicker(hostToken = null) {
     return uniq(canvas.tokens.placeables.map(t => t?.actor?.id).filter(id => id && id !== hostActor.id));
   }
 
-  let hostBuffs = hostActor.items.filter(i => {
-    if (i.type !== "buff" || !TAG_RE.test(i.name ?? "")) return false;
-    return buffNameMatchesTokenName(i.name, hostToken.name);
-  });
-  if (!hostBuffs.length) {
-    ui.notifications.warn('No host buffs found matching the token name and tag pattern, e.g. buff name contains part of "' + hostToken.name + '".');
-    return;
+  // Every buff this host could distribute, grouped by tag, with the scheduled ones pulled out.
+  // The old list ANDed three rules — has a tag, name resembles the token, name does not contain
+  // "counter" — and anything failing any of them was simply absent, with no way to reach it. In
+  // the live world that hid four of the six live schedules, including one with eight recipients
+  // that therefore could not be revoked. Chips replace the AND: the same buffs are shown by
+  // default, and everything else is one click away.
+  const grouping = groupBuffsForPicker(hostActor, hostToken);
+  const hostBuffs = grouping.groups.filter(g => !g.always).flatMap(g => g.buffs);
+  const activeChips = new Set(grouping.preselected);
+  let buffQuery = "";
+
+  function sectionsToRender() {
+    const q = buffQuery.trim().toLowerCase();
+    const out = [];
+
+    // THE INVARIANT. Anything with a live schedule is rendered first and unconditionally —
+    // chips off, search text that matches nothing, does not matter. The picker is the only way
+    // to revoke a distribution, so a filter that can hide one is a trapdoor.
+    if (grouping.scheduled.length) {
+      out.push({ title: "SCHEDULED", always: true, buffs: grouping.scheduled });
+    }
+    const alreadyShown = new Set(grouping.scheduled.map(b => b.id));
+
+    for (const g of grouping.groups) {
+      if (g.always) continue;
+      // No chips picked means no filter, not an empty list.
+      if (activeChips.size && !activeChips.has(g.tag)) continue;
+      let buffs = g.buffs.filter(b => !alreadyShown.has(b.id));
+      if (q) buffs = buffs.filter(b => (b.name ?? "").toLowerCase().includes(q));
+      if (buffs.length) out.push({ title: g.tag, always: false, buffs });
+    }
+    return out;
   }
 
-  async function getEligibleActorIds(buff) {
-    let ids = await buff.getFlag(FLAG_SCOPE, "eligibleActors");
-    return Array.isArray(ids) ? ids : [];
+  function getEligibleActorIds(buff) {
+    return eligibleOf(buff);
   }
 
   function metaLine(buff) {
@@ -86,7 +95,11 @@ export async function openPicker(hostToken = null) {
     let rangeText = range === null ? "no range" : (range === 0 ? "∞" : `${range} ft`);
     let activeText = isBuffActive(buff) ? "HOST ON" : "HOST OFF";
     let icon = range === null ? "" : "📡";
-    return `${icon} ${activeText} • ${rangeText}`;
+    // The recipient count is what makes the SCHEDULED section actionable: it says how many
+    // people are actually holding a copy of this right now.
+    let n = (stagedByBuffId.get(buff.id) ?? new Set()).size;
+    let toText = n ? ` • → ${n} recipient${n === 1 ? "" : "s"}` : "";
+    return `${icon} ${activeText} • ${rangeText}${toText}`;
   }
 
   // selection sets
@@ -99,7 +112,17 @@ export async function openPicker(hostToken = null) {
 
   // staging from persisted flags
   let stagedByBuffId = new Map();
-  for (let b of hostBuffs) stagedByBuffId.set(b.id, new Set(await getEligibleActorIds(b)));
+  // What was on disk when the dialog opened, so a save can write only what actually changed.
+  // The list is now every distributable buff on the actor rather than the three or four the old
+  // name filter let through, and blindly writing all of them would stamp `eligibleActors: []`
+  // onto buffs that never had the flag — turning every buff on the sheet into a host buff with
+  // an empty schedule.
+  let originalByBuffId = new Map();
+  for (let b of hostBuffs) {
+    const ids = getEligibleActorIds(b);
+    stagedByBuffId.set(b.id, new Set(ids));
+    originalByBuffId.set(b.id, ids);
+  }
   let removedPairs = []; // {buffName, actorId}
 
   function stagedScheduledUnion() {
@@ -132,6 +155,7 @@ export async function openPicker(hostToken = null) {
 
     for (let b of hostBuffs) {
       let eligibleIds = Array.from(stagedByBuffId.get(b.id) || new Set());
+      if (arraysEqualAsSet(originalByBuffId.get(b.id) ?? [], eligibleIds)) continue;   // untouched
 
       // setSchedule resolves with the schedule AS READ BACK by the GM that wrote it. That is
       // what makes verification identical for every user: this used to be guarded by `if
@@ -153,6 +177,8 @@ export async function openPicker(hostToken = null) {
       if (!arraysEqualAsSet(readBack ?? [], eligibleIds)) {
         failures++;
         ui.notifications.error(`Schedule did NOT persist on "${b.name}". Saved=${eligibleIds.length}, ReadBack=${(readBack ?? []).length}.`);
+      } else {
+        originalByBuffId.set(b.id, eligibleIds);   // this is the new on-disk state
       }
     }
 
@@ -255,8 +281,13 @@ export async function openPicker(hostToken = null) {
         </div>
 
         <div class="panel">
-          <div class="sectionTitle"><span>Schedule for Selected Actors</span><span class="pill" id="dirtyPill">saved</span></div>
-          <div id="togglePane" class="muted">Select one or more actors above (or target them).</div>
+          <div class="sectionTitle">
+            <span>Schedule for Selected Actors</span>
+            <span><span class="pill" id="buffCount">0 buffs</span> <span class="pill" id="dirtyPill">saved</span></span>
+          </div>
+          <div class="chipRow" id="chipRow"></div>
+          <input id="buffSearch" type="text" placeholder="Filter buffs by name..." style="width:100%; margin-bottom:8px;" autocomplete="off"/>
+          <div id="togglePane"></div>
         </div>
 
         <div class="footerBar">
@@ -316,6 +347,9 @@ export async function openPicker(hostToken = null) {
 
       let $togglePane = html.find("#togglePane");
       let $dirtyPill = html.find("#dirtyPill");
+      let $chipRow = html.find("#chipRow");
+      let $buffSearch = html.find("#buffSearch");
+      let $buffCount = html.find("#buffCount");
 
       let $refreshLists = html.find("#refreshLists");
       let $refreshScene = html.find("#refreshScene");
@@ -414,36 +448,80 @@ export async function openPicker(hostToken = null) {
       function renderSelectedList() {
         let ids = effectiveSelectedIds();
         $selectedCount.text(ids.length);
+        // One badge per buff currently listed below, not per buff on the actor — with the name
+        // filter gone a host can easily have thirty, and a row of thirty badges says nothing.
+        const badgeBuffs = sectionsToRender().flatMap(s => s.buffs);
         $selectedList.html(ids.map(id => {
-          let badges = hostBuffs.map(b => {
+          let badges = badgeBuffs.map(b => {
             let on = actorHasBuffStaged(id, b.id);
-            let m = (b.name ?? "").match(/\(([A-Z]+)\)/);
-            let tag = m ? m[1] : "BUFF";
-            return `<span class="badge ${on ? "" : "off"}" title="${b.name}">${tag}</span>`;
+            let tag = parseTag(b.name) ?? "BUFF";
+            return `<span class="badge ${on ? "" : "off"}" title="${esc(b.name)}">${esc(tag)}</span>`;
           }).join("");
           return `<div class="row sel" data-actorid="${id}"><span>${actorName(id)}</span><span class="badgeRow">${badges}</span></div>`;
         }).join("") || `<div class="muted">None selected.</div>`);
         bindRowClicks($selectedList, (id) => { manualSelected.delete(id); });
       }
 
-      function renderTogglePane() {
-        let ids = effectiveSelectedIds();
-        if (!ids.length) { $togglePane.html(`<div class="muted">Select one or more actors above (or target them).</div>`); return; }
+      function renderChips() {
+        $buffCount.text(`${grouping.total} buff${grouping.total === 1 ? "" : "s"}`);
+        if (!grouping.chips.length) { $chipRow.html(""); return; }
+        $chipRow.html(grouping.chips.map(c => {
+          const on = activeChips.has(c.tag);
+          const badge = c.scheduled ? `<span class="chipDot" title="${c.scheduled} scheduled"></span>` : "";
+          return `<button type="button" class="chip ${on ? "on" : ""}" data-tag="${esc(c.tag)}">`
+            + `${esc(c.tag)} <span class="chipCount">${c.count}</span>${badge}</button>`;
+        }).join(""));
 
-        let toggles = hostBuffs.map(buff => {
-          let { some, all } = selectedBuffState(buff.id, ids);
-          return `
-            <label class="tog">
-              <input type="checkbox" class="multiToggle" data-buffid="${buff.id}" ${all ? "checked" : ""}/>
-              <div style="flex:1;">
-                <div>${buff.name}</div>
-                <div class="muted">${metaLine(buff)}${some && !all ? " • (partial)" : ""}</div>
-              </div>
-            </label>
-          `;
+        $chipRow.find(".chip").off("click").on("click", (ev) => {
+          const tag = ev.currentTarget.dataset.tag;
+          activeChips.has(tag) ? activeChips.delete(tag) : activeChips.add(tag);
+          renderAll(true);
+        });
+      }
+
+      function renderTogglePane() {
+        const ids = effectiveSelectedIds();
+        const sections = sectionsToRender();
+
+        if (!grouping.total) {
+          // An empty state, not a closed dialog: the old picker warned and refused to open at
+          // all if its three-rule filter matched nothing, which told you nothing about why.
+          $togglePane.html(`<div class="muted">${esc(hostActor.name)} has no buffs that can be `
+            + `distributed. Add a buff to this actor, then reopen this window.</div>`);
+          return;
+        }
+        if (!sections.length) {
+          $togglePane.html(`<div class="muted">No buffs match the current tags and search. `
+            + `Anything already scheduled would still be listed here.</div>`);
+          return;
+        }
+
+        const hint = ids.length ? "" :
+          `<div class="muted" style="margin-bottom:6px;">Select one or more actors above (or target them) to schedule these.</div>`;
+
+        const body = sections.map(sec => {
+          const rows = sec.buffs.map(buff => {
+            const { some, all } = selectedBuffState(buff.id, ids);
+            const tag = parseTag(buff.name);
+            return `
+              <label class="tog">
+                <input type="checkbox" class="multiToggle" data-buffid="${buff.id}"
+                       ${all ? "checked" : ""} ${ids.length ? "" : "disabled"}/>
+                <div style="flex:1;">
+                  <div>${esc(buff.name)}</div>
+                  <div class="muted">${metaLine(buff)}${some && !all ? " • (partial)" : ""}</div>
+                </div>
+                ${tag ? `<span class="badge">${esc(tag)}</span>` : ""}
+              </label>
+            `;
+          }).join("");
+          const note = sec.always
+            ? `<span class="pill" title="Always shown, whatever the tags and search say">always shown</span>`
+            : "";
+          return `<div class="buffSection"><div class="buffSectionTitle"><span>${esc(sec.title)}</span>${note}</div>${rows}</div>`;
         }).join("");
 
-        $togglePane.html(`<div class="toggleScroll">${toggles}</div>`);
+        $togglePane.html(`${hint}<div class="toggleScroll">${body}</div>`);
 
         $togglePane.find(".multiToggle").each((_, el) => {
           let buffId = el.dataset.buffid;
@@ -479,6 +557,7 @@ export async function openPicker(hostToken = null) {
         renderSearch();
         renderSelectedList();
         renderScene();
+        renderChips();
         renderTogglePane();
         if (preserve && state) setTimeout(() => restoreUIState(state), 0);
       };
@@ -505,6 +584,7 @@ export async function openPicker(hostToken = null) {
       $clearTargetsOnly.on("click", () => { targetSelected.clear(); renderAll(true); });
       $clearAllSelection.on("click", () => { manualSelected.clear(); targetSelected.clear(); renderAll(true); });
       $actorSearch.on("input", () => renderAll(true));
+      $buffSearch.on("input", () => { buffQuery = ($buffSearch.val() ?? "").toString(); renderAll(true); });
 
       async function doSave(closeAfter) {
         let state = snapUIState();

@@ -62,6 +62,53 @@
 
 .pf1-aura-picker .toggleScroll { max-height: 480px; overflow: auto; padding-right: 6px; }
 
+/* Tag chips. Each one is a filter over the buff list below — never over the SCHEDULED section,
+   which ignores them by design. */
+.pf1-aura-picker .chipRow { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.pf1-aura-picker .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  flex: 0 0 auto;
+  padding: 2px 10px;
+  line-height: 1.6;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: transparent;
+  opacity: 0.6;
+  cursor: pointer;
+  font-size: 0.85em;
+}
+.pf1-aura-picker .chip:hover { opacity: 0.85; }
+.pf1-aura-picker .chip.on {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+.pf1-aura-picker .chipCount { opacity: 0.6; font-size: 0.9em; }
+/* A dot means "something in this tag is live right now". */
+.pf1-aura-picker .chipDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #6cd06c;
+}
+
+.pf1-aura-picker .buffSection + .buffSection { margin-top: 10px; }
+.pf1-aura-picker .buffSectionTitle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.8em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.7;
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  margin-bottom: 4px;
+}
+
 .pf1-aura-picker .tog {
   display: flex;
   gap: 10px;

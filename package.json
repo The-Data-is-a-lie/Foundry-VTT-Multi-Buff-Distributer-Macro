@@ -5,7 +5,7 @@
   "description": "Dev tooling for the pf1-aura-distributor Foundry module. Nothing here ships: the module itself is plain ESM that Foundry loads directly.",
   "type": "module",
   "scripts": {
-    "test": "node tests/unit-harness.mjs && node tests/broker-harness.mjs && node tests/aura-harness.mjs && node tests/manifest-harness.mjs",
+    "test": "node tests/unit-harness.mjs && node tests/broker-harness.mjs && node tests/picker-harness.mjs && node tests/aura-harness.mjs && node tests/manifest-harness.mjs",
     "test:perf": "node tests/perf-harness.mjs",
     "pack:macros": "node build/pack_macro_pack.js build/macro-pack-source.json packs/macros"
   },

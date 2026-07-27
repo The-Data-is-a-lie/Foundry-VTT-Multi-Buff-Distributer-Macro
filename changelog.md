@@ -28,9 +28,21 @@ entries for the person using the module, not for the diff.
 - `api.stats()` reports the engine's live session state — debounce and position map sizes, host
   count, whether a reconcile is queued and whether the audit loop is running.
 - A public API on `game.modules.get("pf1-aura-distributor").api`.
+- Four ways to open the picker: an **Auras** button on the token HUD, one in the actor sheet's
+  title bar (behind a world setting, on by default), a keybinding that ships with no default key,
+  and a **Distribute Aura Buffs** macro in the module's own compendium.
+- **Tag chips** in the picker. Buffs are grouped by their `(TAG)`, with the tag matching the host
+  token preselected — so the default view is what you are used to, and every other tag on the
+  actor is one click away instead of unreachable. A search box filters by buff name.
 
 ### Fixed
 
+- **A buff you have scheduled can no longer be invisible in the picker.** The buff list used to
+  require all three of: a `(TAG)` in the name, a name resembling the host token's name, and no
+  occurrence of the word "counter". In the live development world that hid four of the six live
+  schedules — including one distributed to eight characters, hidden purely because "counter"
+  appeared in its name, with no way to revoke it. Anything with recipients is now listed in a
+  **SCHEDULED** section that ignores the tag chips and the search box entirely.
 - Saving a schedule as a **player** now reports a real success or a real failure. It previously
   always claimed success — the check that verified the save had actually persisted only ran for
   GMs, and with no GM connected nothing happened at all while the picker still said "Save
