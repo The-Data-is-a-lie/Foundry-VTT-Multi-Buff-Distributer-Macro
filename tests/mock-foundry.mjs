@@ -159,8 +159,80 @@ export function installFoundryMocks({ instrumented = false } = {}) {
   globalThis.ui = { notifications: { info() {}, warn() {}, error() {} } };
   globalThis.ChatMessage = { create: async () => {}, getWhisperRecipients: () => [] };
 
+  // Roll, to the extent scripts/roll-eval.js uses it. Not a dice engine — just the two statics
+  // that turn "floor(@abilities.wis.mod / 2)" into a number against a given roll data object.
+  // Required rather than optional: resolveFormulas runs inside the reconcile path, so aura- and
+  // perf-harness reach it too.
+  class MockRoll {
+    /** Foundry leaves an unknown @path in place when `missing` is undefined; so do we. */
+    static replaceFormulaData(formula, data, { missing } = {}) {
+      return String(formula).replace(/@([\w.]+)/g, (match, path) => {
+        let cur = data;
+        for (const k of path.split(".")) {
+          if (cur === undefined || cur === null) return missing === undefined ? match : String(missing);
+          cur = cur[k];
+        }
+        if (cur === undefined || cur === null) return missing === undefined ? match : String(missing);
+        return String(cur);
+      });
+    }
+
+    /**
+     * PF1's RollPF.safeRollSync (module/dice/roll.mjs:26-69). Never throws: on failure it returns
+     * a "0" roll with `.err` set, and it also sets `.err` when a value was replaced with null.
+     * Its presence is how scripts/roll-eval.js recognises RollPF among CONFIG.Dice.rolls, so the
+     * capability lookup is exercised here rather than bypassed.
+     *
+     * The real one accepts dice terms; this stand-in reports them as unrollable, which is enough
+     * — the distributor only ever asks it to collapse a formula that has no host left in it, and
+     * a formula it cannot collapse simply keeps its text.
+     */
+    static safeRollSync(formula, rollData = {}, context, { suppressError = false } = {}, evalOpts = {}) {
+      const text = MockRoll.replaceFormulaData(String(formula), rollData ?? {}, {});
+      const roll = { total: 0, err: undefined, formula: text };
+      if (text.includes("@")) { roll.err = new Error("This formula had a value replaced with null."); return roll; }
+      try {
+        roll.total = MockRoll.safeEval(text);
+        if (typeof roll.total !== "number" || !isFinite(roll.total)) roll.err = new Error("non-numeric total");
+      } catch (err) {
+        roll.total = 0;
+        roll.err = err;
+      }
+      return roll;
+    }
+
+    /**
+     * Foundry's safeEval evaluates against a restricted Math-only scope and throws on anything
+     * else. The character gate here is what stands in for that sandbox: identifiers are allowed
+     * only when they name a function on this whitelist.
+     */
+    static safeEval(expression) {
+      const expr = String(expression).trim();
+      const allowed = ["floor", "ceil", "round", "abs", "min", "max", "sign", "sqrt", "pow", "clamped", "clamp"];
+      const identifiers = expr.match(/[a-zA-Z_][\w]*/g) ?? [];
+      for (const id of identifiers) {
+        if (!allowed.includes(id)) throw new Error(`safeEval: unsupported identifier "${id}"`);
+      }
+      if (!/^[0-9+\-*/%(),.\s a-zA-Z_]*$/.test(expr)) throw new Error("safeEval: unsupported characters");
+      const clamped = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+      // Unqualified `Function` on purpose: it resolves through the global scope chain at call
+      // time, so the instrumented wrapper installed below counts this compile without being
+      // mentioned here. Counting it explicitly as well would double every formula.
+      // eslint-disable-next-line no-new-func
+      const fn = new Function("floor", "ceil", "round", "abs", "min", "max", "sign", "sqrt", "pow",
+        "clamped", "clamp", `"use strict"; return (${expr});`);
+      return fn(Math.floor, Math.ceil, Math.round, Math.abs, Math.min, Math.max, Math.sign,
+        Math.sqrt, Math.pow, clamped, clamped);
+    }
+  }
+  globalThis.Roll = MockRoll;
+  // PF1 registers RollPF with CONFIG.Dice.rolls.unshift(RollPF); roll-eval.js finds it by looking
+  // for a safeRollSync, so it has to be reachable the same way here.
+  globalThis.CONFIG = { Dice: { rolls: [MockRoll] }, debug: { roll: false } };
+
   // v13+ namespaced helpers (the engine calls foundry.utils.* for v14 readiness).
   globalThis.foundry = {
+    dice: { Roll: MockRoll },
     utils: {
       duplicate: (x) => JSON.parse(JSON.stringify(x)),
       hasProperty: (o, p) => { let c = o; for (const k of p.split(".")) { if (c == null || !(k in c)) return false; c = c[k]; } return true; },

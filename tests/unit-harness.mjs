@@ -9,7 +9,7 @@ import {
   FLAG_SCOPE, counterOfId, eligibleOf, getAuraRange, hasOnlyOthers, hostBuffsOf,
   isBuffActive, isScheduled, linkOf, stripControlSyntax,
 } from "../scripts/aura-buff.js";
-import { counterData, grantData, resolveFormulas } from "../scripts/derive.js";
+import { counterData, grantData, resolveFormulas, unresolvedChanges } from "../scripts/derive.js";
 
 let pass = 0, fail = 0;
 function assert(cond, msg) {
@@ -21,6 +21,26 @@ const eq = (a, b, msg) => assert(JSON.stringify(a) === JSON.stringify(b), `${msg
 // A buff document double. `flags` is written in the same shape Foundry stores it.
 const doc = (data) => new Item({ type: "buff", ...data });
 const withFlags = (flags) => doc({ name: "X", system: {}, flags: { [FLAG_SCOPE]: flags } });
+
+// Substitution + evaluation is Foundry's job (scripts/roll-eval.js wraps Roll.replaceFormulaData
+// and Roll.safeEval, and tests/formula-harness.mjs exercises that against the real contract). This
+// stand-in is deliberately arithmetic-only, so everything below tests derive.js's OWN logic — which
+// fields it touches, all-or-nothing substitution, negation, the flags replacement — with no globals
+// installed at all. That this file needs none is the point of the seam.
+const substitute = (formula, rollData) => String(formula).replace(/@([\w.]+)/g, (match, path) => {
+  let cur = rollData;
+  for (const k of path.split(".")) { if (cur == null) return match; cur = cur[k]; }
+  return cur == null ? match : String(cur);
+});
+const evaluator = (formula, rollData) => {
+  const text = substitute(formula, rollData);
+  if (text.includes("@") || !/^[0-9+\-*/().\s]+$/.test(text.trim())) return { ok: false, text };
+  try {
+    const value = Function(`"use strict"; return (${text});`)();
+    return typeof value === "number" && isFinite(value) ? { ok: true, value, text } : { ok: false, text };
+  } catch (e) { return { ok: false, text }; }
+};
+const opts = { evaluator, substitute };
 
 // =====================================================================
 console.log("\naura-buff — Aura Range parsing");
@@ -100,32 +120,69 @@ console.log("\nderive — resolving @-formulas against the host");
 {
   const host = { system: { abilities: { str: { mod: 4 } } } };
   const item = doc({ name: "B", system: { changes: [{ formula: "@abilities.str.mod" }] } });
-  eq(resolveFormulas(item, host).system.changes[0].formula, "4", "an @path becomes the host's number");
+  eq(resolveFormulas(item, host, opts).system.changes[0].formula, "4", "an @path becomes the host's number");
 
   const arith = doc({ name: "B", system: { changes: [{ formula: "@abilities.str.mod * 2 + 1" }] } });
-  eq(resolveFormulas(arith, host).system.changes[0].formula, "9", "arithmetic around the path is evaluated");
+  eq(resolveFormulas(arith, host, opts).system.changes[0].formula, "9", "arithmetic around the path is evaluated");
 
   const missing = doc({ name: "B", system: { changes: [{ formula: "@abilities.cha.mod" }] } });
-  eq(resolveFormulas(missing, host).system.changes[0].formula, "@abilities.cha.mod",
+  eq(resolveFormulas(missing, host, opts).system.changes[0].formula, "@abilities.cha.mod",
     "an unresolvable path is left verbatim, never silently zeroed");
 
-  // Substitution and evaluation are all-or-nothing: if the substituted text is not pure
-  // arithmetic there is nothing safe to evaluate, so the ORIGINAL formula is kept and PF1's own
-  // roll parser gets to see the @path. Handing over a half-substituted "4 d6" would strip the
-  // formula of the reference PF1 needs without producing a number.
-  const unsafe = doc({ name: "B", system: { changes: [{ formula: "@abilities.str.mod d6" }] } });
-  eq(resolveFormulas(unsafe, host).system.changes[0].formula, "@abilities.str.mod d6",
-    "a dice expression is left entirely alone, not half-substituted");
+  // A formula that cannot collapse to a number is still SUBSTITUTED. PF1 evaluates the text on
+  // the recipient's sheet either way, so the only thing that matters is that the host is no
+  // longer in it — `4 d6` uses the host's Strength, `@abilities.str.mod d6` would use the
+  // recipient's. This used to keep the original, which is precisely the silent-wrong-number bug.
+  const dicey = doc({ name: "B", system: { changes: [{ formula: "@abilities.str.mod d6" }] } });
+  eq(resolveFormulas(dicey, host, opts).system.changes[0].formula, "4 d6",
+    "a formula that will not collapse still loses its host");
 
   const plain = doc({ name: "B", system: { changes: [{ formula: "5" }] } });
-  eq(resolveFormulas(plain, host).system.changes[0].formula, "5", "a formula with no @ is untouched");
+  eq(resolveFormulas(plain, host, opts).system.changes[0].formula, "5", "a formula with no @ is untouched");
 
   const notBuff = new Item({ name: "F", type: "feat", system: { changes: [{ formula: "@abilities.str.mod" }] } });
-  eq(resolveFormulas(notBuff, host).system.changes[0].formula, "@abilities.str.mod", "non-buff items are copied as-is");
+  eq(resolveFormulas(notBuff, host, opts).system.changes[0].formula, "@abilities.str.mod", "non-buff items are copied as-is");
 
   // The source document must never be mutated — a granted copy that edited the host would be a
   // silent data-loss bug on the host's own sheet.
   eq(item.system.changes[0].formula, "@abilities.str.mod", "the host buff itself is left alone");
+
+  // `value` is the other field a PF1 change carries a number in, and counterData has always
+  // negated both — but resolution only ever looked at `formula`, so an @path sitting in `value`
+  // was handed to the recipient intact and computed against THEM.
+  const valued = doc({ name: "B", system: { changes: [{ value: "@abilities.str.mod + 1" }] } });
+  eq(resolveFormulas(valued, host, opts).system.changes[0].value, "5", "an @path in `value` resolves too");
+
+  const both = doc({ name: "B", system: { changes: [{ value: "@abilities.str.mod", formula: "@abilities.cha.mod" }] } });
+  const bothOut = resolveFormulas(both, host, opts).system.changes[0];
+  eq(bothOut.value, "4", "both fields are considered independently");
+  eq(bothOut.formula, "@abilities.cha.mod", "and one failing does not affect the other");
+
+  const numeric = doc({ name: "B", system: { changes: [{ value: 7 }] } });
+  eq(resolveFormulas(numeric, host, opts).system.changes[0].value, 7, "a plain number is left as a number, not stringified");
+}
+
+console.log("\nderive — which changes will compute against the recipient");
+{
+  const rollData = { abilities: { str: { mod: 4 } } };
+  const clean = doc({ name: "B", system: { changes: [{ formula: "@abilities.str.mod" }, { formula: "3" }] } });
+  eq(unresolvedChanges(clean, rollData, opts), [], "everything that resolves reports nothing");
+
+  const broken = doc({ name: "B", system: { changes: [{ formula: "@abilities.cha.mod * 2" }] } });
+  const found = unresolvedChanges(broken, rollData, opts);
+  eq(found.length, 1, "an @path with nowhere to resolve is reported");
+  eq(found[0].field, "formula", "naming the field it sits in");
+  eq(found[0].formula, "@abilities.cha.mod * 2", "and the formula as written");
+
+  // A die resolves to itself on any sheet, so it is not a wrong number — only a surviving @ is.
+  const dice = doc({ name: "B", system: { changes: [{ formula: "2d6" }] } });
+  eq(unresolvedChanges(dice, rollData, opts), [], "a plain dice term is not a problem");
+
+  const mixed = doc({ name: "B", system: { changes: [{ value: "@nope", formula: "@abilities.str.mod" }] } });
+  eq(unresolvedChanges(mixed, rollData, opts).map(u => u.field), ["value"], "`value` is checked as well as `formula`");
+
+  eq(unresolvedChanges(doc({ name: "B", system: {} }), rollData, opts), [], "a buff with no changes reports nothing");
+  eq(unresolvedChanges(undefined, rollData, opts), [], "a missing item reports nothing rather than throwing");
 }
 
 console.log("\nderive — the granted copy");
@@ -138,7 +195,7 @@ console.log("\nderive — the granted copy");
     flags: { [FLAG_SCOPE]: { eligibleActors: ["a1", "a2"] } },
   });
 
-  const full = grantData(src, hostActor, hostToken, 30, { lean: false });
+  const full = grantData(src, hostActor, hostToken, 30, { lean: false, evaluator });
   assert(full._id === undefined, "the source id is dropped so Foundry mints a new one");
   assert(full.system.active === true, "the copy arrives switched on");
   assert(/Morale bonus/.test(full.system.description.value), "full mode keeps the real description");
@@ -151,7 +208,7 @@ console.log("\nderive — the granted copy");
   assert(full.flags[FLAG_SCOPE].eligibleActors === undefined,
     "the host's schedule does NOT survive onto the copy");
 
-  const lean = grantData(src, hostActor, hostToken, 30, { lean: true });
+  const lean = grantData(src, hostActor, hostToken, 30, { lean: true, evaluator });
   eq(lean.system.description.value, "<p><em>Granted by Chad's Token.</em></p>", "lean mode names the source token");
 
   // Lean mode replaces the description with a fixed-length line, so what it saves depends
@@ -162,12 +219,12 @@ console.log("\nderive — the granted copy");
     system: { active: false, description: { value: "<p>" + "Morale bonus. ".repeat(40) + "</p>" }, changes: [] },
     flags: {},
   });
-  const wordyFull = grantData(wordy, hostActor, hostToken, 30, { lean: false });
-  const wordyLean = grantData(wordy, hostActor, hostToken, 30, { lean: true });
+  const wordyFull = grantData(wordy, hostActor, hostToken, 30, { lean: false, evaluator });
+  const wordyLean = grantData(wordy, hostActor, hostToken, 30, { lean: true, evaluator });
   assert(wordyLean.system.description.value.length < wordyFull.system.description.value.length / 2,
     `lean at least halves a realistic description (${wordyFull.system.description.value.length} B -> ${wordyLean.system.description.value.length} B)`);
 
-  const noTokenName = grantData(src, hostActor, { id: "tok1", name: "" }, 30, { lean: true });
+  const noTokenName = grantData(src, hostActor, { id: "tok1", name: "" }, 30, { lean: true, evaluator });
   assert(/Granted by Chad\./.test(noTokenName.system.description.value), "a nameless token falls back to the actor name");
 }
 
@@ -189,7 +246,7 @@ console.log("\nderive — the host counter");
     flags: { [FLAG_SCOPE]: { eligibleActors: ["a1"] } },
   });
 
-  const c = counterData(src, hostActor, "Bless onlyothers (Host Counter)");
+  const c = counterData(src, hostActor, "Bless onlyothers (Host Counter)", opts);
   eq(c.name, "Bless onlyothers (Host Counter)", "the counter is renamed");
   eq(c.sort, 42, "it sorts next to the buff it negates");
   assert(c.system.active === true, "it is created switched on");
