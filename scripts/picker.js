@@ -18,6 +18,8 @@ import {
   sectionsToRender as tagSections,
 } from "./aura-buff.js";
 import { bundlesForPicker } from "./bundles.js";
+import { describeUnresolved, unresolvedChanges } from "./derive.js";
+import { rollDataFor } from "./roll-eval.js";
 import { createStaging } from "./schedule-staging.js";
 import { applySchedule } from "./schedule-writes.js";
 
@@ -120,7 +122,33 @@ export async function openPicker(hostToken = null) {
     // people are actually holding a copy of this right now.
     let n = staging.stagedIds(buff.id).length;
     let toText = n ? ` • → ${n} recipient${n === 1 ? "" : "s"}` : "";
-    return `${icon} ${activeText} • ${rangeText}${toText}`;
+    // An @path this host cannot resolve is handed to the recipient intact, and PF1 computes it
+    // from THEIR stats — a wrong number that looks entirely right on the sheet. It is the only
+    // failure here that is invisible, so it gets said out loud. It never blocks a save.
+    //
+    // The count is of REFERENCES, and the tooltip names them: a count alone says something is
+    // wrong without saying what, which is exactly how a mistyped `@abilties` survives unnoticed
+    // for as long as it takes someone to compare two sheets by hand.
+    let bad = unresolvedByBuff.get(buff.id) ?? [];
+    let refs = bad.reduce((sum, u) => sum + u.paths.length, 0);
+    let warnText = refs
+      ? ` • <span class="bad" title="${esc(describeUnresolved(bad))}">⚠ ${refs} reference${refs === 1 ? "" : "s"} will use the recipient's stats</span>`
+      : "";
+    return `${icon} ${activeText} • ${rangeText}${toText}${warnText}`;
+  }
+
+  // Which buffs carry a reference this host cannot resolve. Computed ONCE per opening, not per
+  // render: renderTogglePane re-runs on every chip click and every selection change, the host's
+  // buffs do not change underneath an open dialog, and this is advisory — a stale reading costs
+  // nothing. Roll data comes from each buff, since PF1 resolves a change against the ITEM's roll
+  // data and that is the only place @item.* exists.
+  //
+  // The full result is kept, not just its length: the tooltip needs the paths and their
+  // suggestions, and re-deriving those per render is the cost this map exists to avoid.
+  const unresolvedByBuff = new Map();
+  for (const buff of [...hostBuffs, ...grouping.scheduled]) {
+    if (unresolvedByBuff.has(buff.id)) continue;
+    unresolvedByBuff.set(buff.id, unresolvedChanges(buff, rollDataFor(buff, hostActor)));
   }
 
   // A bundle has no range of its own — its members each keep theirs — so the row lists the

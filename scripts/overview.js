@@ -12,7 +12,9 @@
 
 import { eligibleOf, getAuraRange, hostBuffsOf, isBuffActive, linkOf, parseTag } from "./aura-buff.js";
 import { bundleByMemberId, groupSchedules } from "./bundles.js";
+import { describeUnresolved, unresolvedChanges } from "./derive.js";
 import { allActors, allCopyHolders } from "./reconciler.js";
+import { rollDataFor } from "./roll-eval.js";
 import { applySchedule } from "./schedule-writes.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c =>
@@ -55,6 +57,8 @@ export function liveSchedules() {
       const eligible = eligibleOf(item);
       if (!eligible.length) continue;
 
+      const unresolvedDetail = unresolvedChanges(item, rollDataFor(item, actor));
+
       schedules.push({
         hostActorId: actor.id,
         hostName: actor.name,
@@ -66,6 +70,17 @@ export function liveSchedules() {
         recipients: eligible.map(id => ({ id, name: game.actors.get(id)?.name ?? `(missing: ${id})` })),
         live: liveByKey.get(`${actor.id}|${item.name}`) ?? 0,
         bundle: bundleOf.get(item.id) ?? null,
+        // References this host cannot resolve, which PF1 will therefore compute from the
+        // RECIPIENT's stats once the copy lands. Worth auditing here as well as in the picker:
+        // this is the only screen that sees every distribution in the world at once. Roll data
+        // comes from the ITEM — that is what PF1 resolves a change against, and the only source
+        // of @item.*.
+        //
+        // Counted per REFERENCE, matching the picker, with the detail alongside so the tooltip can
+        // name the offending paths. `unresolved` stays a plain number because callers test it for
+        // truth, and an always-truthy empty array would quietly break them.
+        unresolved: unresolvedDetail.reduce((n, u) => n + u.paths.length, 0),
+        unresolvedDetail,
       });
     }
   }
@@ -138,11 +153,20 @@ export function openOverview() {
       `<td class="num"><button type="button" class="revokeBtn" title="${esc(title)}"
          data-idx="${rows.map(r => indexOf.get(r)).join(",")}">✕</button></td>`;
 
+    // Takes the ROWS rather than a count so the tooltip can name the paths — the count alone says
+    // something is wrong without saying what, which is how a mistyped `@abilties` survives a review.
+    const warn = (rows) => {
+      const n = rows.reduce((sum, r) => sum + r.unresolved, 0);
+      if (!n) return "";
+      const detail = describeUnresolved(rows.flatMap(r => r.unresolvedDetail));
+      return ` <span class="bad" title="${esc(detail)}">⚠ ${n}</span>`;
+    };
+
     const buffRow = (s, note = "") => `
       <tr>
         <td>${esc(s.hostName)}</td>
         <td>
-          ${esc(s.buffName)}
+          ${esc(s.buffName)}${warn([s])}
           <div class="muted">${s.active ? "HOST ON" : "HOST OFF"}${s.tag ? ` • ${esc(s.tag)}` : ""}${note}</div>
         </td>
         <td class="num">${rangeText(s.range)}</td>
@@ -169,7 +193,7 @@ export function openOverview() {
         <tr>
           <td>${esc(first.hostName)}</td>
           <td>
-            ${esc(g.name)}
+            ${esc(g.name)}${warn(g.rows)}
             <div class="muted">bundle • ${g.rows.length} buff${g.rows.length === 1 ? "" : "s"}
               • ${g.rows.filter(r => r.active).length} of ${g.rows.length} host-on</div>
           </td>

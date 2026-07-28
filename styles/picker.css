@@ -246,3 +246,17 @@
 .pf1-buff-overview .muted { opacity: .75; font-size: 0.85em; }
 .pf1-buff-overview .summary { margin-top: 8px; }
 .pf1-buff-overview .revokeBtn { width: auto; line-height: 1.4; padding: 0 8px; }
+
+/* A buff carrying an @path this host cannot resolve. Not an error state — the distribution works,
+   the numbers on it just follow whoever holds the copy. Amber rather than red, and never so loud
+   that a wall of them buries the revoke buttons. */
+.pf1-buff-overview .bad {
+  color: #b8860b; font-weight: 600; font-size: 0.85em; white-space: nowrap; cursor: help;
+}
+
+/* The same finding on the picker's meta line. It sits inside `.muted`, whose opacity a child
+   cannot opt out of — the parent composites first — so the amber and the weight are what have to
+   carry it. Deliberately no font-size of its own: `.muted` has already set the line's scale. */
+.pf1-buff-picker .bad {
+  color: #b8860b; font-weight: 600; cursor: help;
+}
