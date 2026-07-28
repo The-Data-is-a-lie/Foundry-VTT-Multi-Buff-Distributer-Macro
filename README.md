@@ -18,13 +18,49 @@ https://raw.githubusercontent.com/The-Data-is-a-lie/pf1-buff-distributor/main/mo
 
 Then enable it in your world. Every client gets it automatically — there is nothing to paste and nothing to run at the start of a session.
 
-> **Upgrading from the macros?** Delete your old `AURA DISTRIBUTOR` and `MULT-BUFF PICKER` script macros. Running the old engine alongside the module duplicates every counter and every write. The module warns a GM on load if it finds either still present, but it never deletes anything for you. Your existing buffs, tags, `Aura Range:` lines and schedules all keep working untouched — no data migration.
-
 ---
 
-## Authoring a buff
+## How to use
 
-The syntax is a naming and description convention, exactly as it was before.
+Three steps, and only the first is unfamiliar:
+
+1. **Write the buff on the host** — a `(TAG)` in the name, an `Aura Range:` line in the description.
+2. **Schedule who gets it** — open the picker on the host's token and tick that buff for the characters you choose. This is remembered; you only do it once.
+3. **Switch the buff on.** Everyone scheduled and in range gets their own copy, and it is taken back when you switch it off or they walk away.
+
+### A buff, written properly
+
+Pascal has a 10-ft aura that helps the people around him but not himself:
+
+```
+NAME          (PASCAL) Aid Another
+
+DESCRIPTION   Aura Range: 10
+              onlyothers
+
+              Pascal steadies an ally's guard.        ← ordinary text is fine
+
+CHANGES       formula                    target             type
+              2                          AC                 dodge
+              @abilities.wis.mod         Max HP             untyped
+```
+
+Reading that back:
+
+- **`(PASCAL)`** is the tag. It groups the buff under a chip in the picker and nothing more — put it at either end, `(PASCAL) Aid Another` or `Aid Another (PASCAL)`.
+- **`Aura Range: 10`** makes it reach 10 feet. It can sit anywhere in the description, on its own line, alongside whatever else you have written there.
+- **`onlyothers`** gives everyone the buff *except* Pascal, who gets an automatically-managed *(Host Counter)* buff cancelling it on his own sheet. Leave it out and the host benefits too.
+- **`@abilities.wis.mod`** is resolved against **Pascal** before the copy is handed over — see [Formulas](#formulas) below.
+
+With Pascal at Wis 18, an ally 10 ft away who is scheduled for this buff receives their own copy reading:
+
+```
+(PASCAL) Aid Another        +2 AC (dodge)  •  +4 Max HP
+```
+
+`+4`, not the ally's own Wisdom modifier. Walk out of range and the copy disappears; walk back and it returns.
+
+### The syntax, in full
 
 | What | Where | Means |
 |---|---|---|
@@ -33,7 +69,7 @@ The syntax is a naming and description convention, exactly as it was before.
 | no `Aura Range:` line, or `Aura Range: 0` | — | No distance limit: everyone scheduled gets it, anywhere on the scene. |
 | `onlyothers` | anywhere in the name or description | Everyone scheduled gets the buff **except** the host, who gets an automatically-managed *(Host Counter)* buff that cancels it out on their own sheet. |
 
-Nothing here is required. A buff with no tag and no range line is still perfectly distributable — the tag only decides which chip it sits under.
+Nothing here is required. A buff with no tag and no range line is still perfectly distributable — the tag only decides which chip it sits under, and no range line means it reaches everyone scheduled, anywhere on the scene.
 
 ### Formulas
 
