@@ -17,8 +17,8 @@ import {
   FLAG_SCOPE, UNTAGGED, getAuraRange, groupBuffsForPicker, isBuffActive, parseTag,
   sectionsToRender as tagSections,
 } from "./aura-buff.js";
-import { request, scheduleChanged } from "./reconciler.js";
-import { arraysEqualAsSet, createStaging } from "./schedule-staging.js";
+import { createStaging } from "./schedule-staging.js";
+import { applySchedule } from "./schedule-writes.js";
 
 const BOUNDS_KEY = "multBuffPickerBoundsV27";
 
@@ -103,56 +103,36 @@ export async function openPicker(hostToken = null) {
   }
   function effectiveSelectedIds() { return uniq([...manualSelected, ...targetSelected]); }
 
+  // The wording lives here rather than in schedule-writes.js because "removing X from Y" needs a
+  // recipient name, and resolving an actor id to a name is the dialog's job.
+  function describeError(err) {
+    switch (err.kind) {
+      case "save":
+        return `FAILED saving schedule for "${err.buffName}": ${err.message}`;
+      case "verify":
+        return `Schedule did NOT persist on "${err.buffName}". Saved=${err.sent}, ReadBack=${err.readBack}.`;
+      case "remove":
+        return `FAILED removing "${err.buffName}" from ${actorName(err.actorId)}: ${err.message}`;
+      default:
+        return `Apply failed: ${err.message}`;
+    }
+  }
+
   // Returns the number of things that failed, so the caller can say what actually happened
-  // instead of announcing "Save complete." either way.
+  // instead of announcing "Save complete." either way. The sequence itself — write, check the
+  // read-back, remove, reconcile — is in schedule-writes.js; the panel's revoke button runs the
+  // identical one, which is the point of it living there.
   async function saveSchedulesVerified() {
-    let failures = 0;
     // Computed once, up front, from the current staged state — never accumulated as the user
     // clicks. A buff toggled off and back on before saving produces no intents at all.
-    const { setSchedule, unschedule } = staging.diff();
+    const { failures, saved, errors } = await applySchedule(
+      hostActor.id, staging.diff(), { hostTokenId: hostToken.id });
 
-    for (const { buffId, buffName, eligibleIds } of setSchedule) {
-      // setSchedule resolves with the schedule AS READ BACK by the GM that wrote it. That is
-      // what makes verification identical for every user: this used to be guarded by `if
-      // (game.user.isGM)`, with a comment conceding that a player's immediate readback "will
-      // often see stale data" — so for a player, the branch that checked the save never ran.
-      let readBack;
-      try {
-        readBack = await request("setSchedule", {
-          hostActorId: hostActor.id,
-          buffId,
-          eligibleIds
-        });
-      } catch (e) {
-        failures++;
-        ui.notifications.error(`FAILED saving schedule for "${buffName}": ${e?.message ?? e}`);
-        continue;
-      }
+    // Only a CONFIRMED write becomes the new on-disk state. A schedule that failed to persist
+    // stays staged, so the dialog remains dirty and the next save tries it again.
+    for (const { buffId, eligibleIds } of saved) staging.markSaved(buffId, eligibleIds);
 
-      if (!arraysEqualAsSet(readBack ?? [], eligibleIds)) {
-        failures++;
-        ui.notifications.error(`Schedule did NOT persist on "${buffName}". Saved=${eligibleIds.length}, ReadBack=${(readBack ?? []).length}.`);
-      } else {
-        staging.markSaved(buffId, eligibleIds);   // this is the new on-disk state
-      }
-    }
-
-    for (const { buffName, actorId } of unschedule) {
-      try {
-        await request("unschedule", { hostActorId: hostActor.id, buffName, actorId });
-      } catch (e) {
-        failures++;
-        ui.notifications.error(`FAILED removing "${buffName}" from ${actorName(actorId)}: ${e?.message ?? e}`);
-      }
-    }
-
-    try {
-      await scheduleChanged({ hostTokenId: hostToken.id });
-    } catch (e) {
-      failures++;
-      ui.notifications.error(`Apply failed: ${e?.message ?? e}`);
-    }
-
+    for (const err of errors) ui.notifications.error(describeError(err));
     return failures;
   }
 

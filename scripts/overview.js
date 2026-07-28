@@ -11,7 +11,8 @@
 // cleanupOrphans acts on can never disagree.
 
 import { eligibleOf, getAuraRange, hostBuffsOf, isBuffActive, linkOf, parseTag } from "./aura-buff.js";
-import { allActors, allCopyHolders, request, scheduleChanged } from "./reconciler.js";
+import { allActors, allCopyHolders } from "./reconciler.js";
+import { applySchedule } from "./schedule-writes.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -67,16 +68,40 @@ export function liveSchedules() {
 }
 
 /**
- * Revoke one schedule outright: clear the host buff's recipient list, then remove the copies
- * that list had handed out. Both go through the broker, so the panel behaves the same whoever
- * has it open, and a failure is reported rather than assumed away.
+ * Revoke outright: clear each host buff's recipient list, then remove the copies those lists had
+ * handed out. Expressed as the same intents the picker's Save produces — an empty schedule plus one
+ * removal per recipient — so it runs the identical verified write sequence, and a revoke that did
+ * not actually land is reported rather than assumed away.
+ *
+ * Takes a LIST of rows: one for a single schedule, all of them for a unified bundle. Every row in a
+ * group shares a host, so they travel as one batch.
  */
-async function revoke(row) {
-  await request("setSchedule", { hostActorId: row.hostActorId, buffId: row.buffId, eligibleIds: [] });
-  for (const r of row.recipients) {
-    await request("unschedule", { hostActorId: row.hostActorId, buffName: row.buffName, actorId: r.id });
+function revokeRows(rows) {
+  return applySchedule(rows[0].hostActorId, {
+    setSchedule: rows.map(r => ({ buffId: r.buffId, buffName: r.buffName, eligibleIds: [] })),
+    unschedule: rows.flatMap(r => r.recipients.map(x => ({ buffName: r.buffName, actorId: x.id }))),
+  });
+}
+
+const recipientName = (rows, actorId) => {
+  for (const row of rows) {
+    const hit = row.recipients.find(r => r.id === actorId);
+    if (hit) return hit.name;
   }
-  await scheduleChanged({});
+  return `(missing: ${actorId})`;
+};
+
+function describeRevokeError(err, rows) {
+  switch (err.kind) {
+    case "save":
+      return `FAILED clearing the schedule on "${err.buffName}": ${err.message}`;
+    case "verify":
+      return `The schedule on "${err.buffName}" did NOT clear — ${err.readBack} recipient(s) are still on it.`;
+    case "remove":
+      return `FAILED removing "${err.buffName}" from ${recipientName(rows, err.actorId)}: ${err.message}`;
+    default:
+      return `The schedule was cleared, but the reconcile pass failed: ${err.message}`;
+  }
 }
 
 function rangeText(range) {
@@ -140,6 +165,7 @@ export function openOverview() {
         ev.preventDefault();
         const row = liveSchedules().schedules[Number(ev.currentTarget.dataset.idx)];
         if (!row) return;
+        const rows = [row];
         const ok = await Dialog.confirm({
           title: "Revoke this distribution?",
           content: `<p>Stop distributing <b>${esc(row.buffName)}</b> from <b>${esc(row.hostName)}</b> `
@@ -149,7 +175,14 @@ export function openOverview() {
         const btn = ev.currentTarget;
         btn.disabled = true;
         try {
-          await revoke(row);
+          const { failures, errors } = await revokeRows(rows);
+          if (failures) {
+            // Stay open on a failure. Closing the panel here is how a distribution that is still
+            // live disappears from the one screen that would have shown it.
+            btn.disabled = false;
+            for (const err of errors) ui.notifications.error(describeRevokeError(err, rows));
+            return;
+          }
           ui.notifications.info(`Revoked "${row.buffName}" from ${row.recipients.length} character(s).`);
           dlg.close();
           openOverview();
