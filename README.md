@@ -48,7 +48,7 @@ CHANGES       formula                    target             type
 Reading that back:
 
 - **`(PASCAL)`** is the tag. It groups the buff under a chip in the picker and nothing more — put it at either end, `(PASCAL) Aid Another` or `Aid Another (PASCAL)`.
-- **`Aura Range: 10`** makes it reach 10 feet. It can sit anywhere in the description, on its own line, alongside whatever else you have written there.
+- **`Aura Range: 10`** makes it reach 10 feet. It can sit anywhere in the description, on its own line, alongside whatever else you have written there. The **colon is required**; a trailing `;` is not, though it is harmless — write `Aura Range: 10` or `Aura Range: 10;` as you prefer, and `Aura Range: 10; onlyothers` on one line works too. Neither the semicolon nor the line break is a terminator: the number simply ends where the digits do.
 - **`onlyothers`** gives everyone the buff *except* Pascal, who gets an automatically-managed *(Host Counter)* buff cancelling it on his own sheet. Leave it out and the host benefits too.
 - **`@abilities.wis.mod`** is resolved against **Pascal** before the copy is handed over — see [Formulas](#formulas) below.
 
@@ -65,7 +65,7 @@ With Pascal at Wis 18, an ally 10 ft away who is scheduled for this buff receive
 | What | Where | Means |
 |---|---|---|
 | `(TAG)` in the name | `(CHAD) Bless`, or `Bless (BLESS)` | Groups the buff under a tag chip in the picker. Both positions work. |
-| `Aura Range: N` | anywhere in the description | The aura reaches `N` feet. |
+| `Aura Range: N` | anywhere in the description | The aura reaches `N` feet. The colon is required; a trailing `;` is optional. |
 | no `Aura Range:` line, or `Aura Range: 0` | — | No distance limit: everyone scheduled gets it, anywhere on the scene. |
 | `onlyothers` | anywhere in the name or description | Everyone scheduled gets the buff **except** the host, who gets an automatically-managed *(Host Counter)* buff that cancels it out on their own sheet. |
 

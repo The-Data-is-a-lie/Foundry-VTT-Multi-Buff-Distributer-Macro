@@ -46,6 +46,26 @@ entries for the person using the module, not for the diff.
 
 ### Fixed
 
+- **`Aura Range:` no longer reads across a paragraph break.** The description was flattened by
+  deleting its HTML tags outright, which fused neighbouring paragraphs into one string — so a buff
+  written
+
+      Aura Range: 10
+      5 rounds.
+
+  was read as `Aura Range: 105` and got a **105 ft** aura. Anything whose next line began with a
+  digit was affected: a duration, a count, a die size. It failed in the direction that hides itself,
+  since the aura only ever came out bigger, so the buff still reached everyone it was meant to and
+  simply reached further, with nothing to notice. Writing a trailing `;` happened to prevent it,
+  which is why the semicolon looked like it was required — it never was, and now it genuinely is
+  optional. **If any of your auras were reaching further than their `Aura Range:` line says, they
+  will now reach the distance you wrote.** The same fusing could switch `onlyothers` on for a buff
+  with an `only` block followed by an `others` block; that is fixed too.
+- **A trailing `;` no longer rides along onto the copies you hand out.** `Aura Range: 10;` was
+  stripped only as far as the digits, leaving a stray `;` — and, for the one-line
+  `Aura Range: 10; onlyothers` form, a lone `;` paragraph at the top of every recipient's
+  description. Both directives now take an optional semicolon with them. Existing buffs need no
+  re-authoring; copies re-granted after this update come out clean.
 - **A buff you have scheduled can no longer be invisible in the picker.** The buff list used to
   require all three of: a `(TAG)` in the name, a name resembling the host token's name, and no
   occurrence of the word "counter". In the live development world that hid four of the six live

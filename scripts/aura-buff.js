@@ -62,10 +62,27 @@ export function counterOfId(item) {
 
 // ---- Control syntax in the description ------------------------------------------------------
 
+/**
+ * Description HTML as plain text, for the two readers below.
+ *
+ * A tag becomes a SPACE, not nothing. Foundry wraps every paragraph in <p>, so deleting tags
+ * outright fused adjacent blocks into one word:
+ *
+ *     <p>Aura Range: 10</p><p>5 rounds.</p>   ->   "Aura Range: 105 rounds."
+ *
+ * and the buff got a 105 ft aura. `\d+` was reading across a paragraph break that no longer
+ * existed. It failed in the direction that hides itself — the aura only ever got BIGGER, so the
+ * buff still reached everyone it was supposed to and simply reached further, with nothing to
+ * notice. A trailing `;` masked it by bounding the digits, which is why the semicolon looked like
+ * a terminator; it never was one, and after this it is genuinely optional.
+ */
+function plainText(html) {
+    return String(html ?? "").replace(/(<([^>]+)>)/gi, " ");
+}
+
 /** `Aura Range: N` in the description. null when absent; 0 means "no distance limit". */
 export function getAuraRange(item) {
-    let text = (item.system?.description?.value || "").replace(/(<([^>]+)>)/gi, "");
-    let m = text.match(/Aura\s*Range\s*:\s*(\d+)/i);
+    let m = plainText(item.system?.description?.value).match(/Aura\s*Range\s*:\s*(\d+)/i);
     return m ? Number(m[1]) : null;
 }
 
@@ -81,7 +98,9 @@ export function isBuffActive(item) {
 export function hasOnlyOthers(item) {
     const name = item.name || "";
     const desc = item.system?.description?.value || "";
-    const text = (name + " " + desc).replace(/(<([^>]+)>)/gi, "").toLowerCase();
+    // Same reason plainText inserts a space: `<p>only</p><p>others</p>` used to fuse into the
+    // marker and switch this on for a buff that never asked for it.
+    const text = plainText(name + " " + desc).toLowerCase();
     return text.includes("onlyothers");
 }
 
@@ -258,8 +277,14 @@ export function sectionsToRender(grouping, activeChips, query = "") {
 export function stripControlSyntax(html) {
     if (typeof html !== "string" || !html) return html;
     return html
-        .replace(/Aura\s*Range\s*:\s*\d+/gi, "")
-        .replace(/onlyothers/gi, "")
-        .replace(/<p>(\s|<br\s*\/?>|&nbsp;)*<\/p>/gi, "")   // collapse blocks we just emptied
+        // Each directive takes an optional trailing `;` with it. Tables write `Aura Range: 10;`
+        // — the semicolon reads as a terminator even though nothing parses it as one — and the
+        // strip used to stop at the digits, leaving the `;` behind on every copy handed out.
+        .replace(/Aura\s*Range\s*:\s*\d+\s*;?/gi, "")
+        .replace(/onlyothers\s*;?/gi, "")
+        // `;` counts as empty here for the same reason. A block left holding only the separator
+        // between two directives (`Aura Range: 10; onlyothers`) is not whitespace, so it used to
+        // survive as a lone `<p>;</p>` at the top of the recipient's description.
+        .replace(/<p>(\s|;|<br\s*\/?>|&nbsp;)*<\/p>/gi, "")   // collapse blocks we just emptied
         .trim();
 }

@@ -51,6 +51,19 @@ console.log("\naura-buff — Aura Range parsing");
   eq(getAuraRange(doc({ system: { description: { value: "Aura Range: 0" } } })), 0, "0 parses as 0, not as absent");
   eq(getAuraRange(doc({ system: { description: { value: "no control line here" } } })), null, "absent reads null");
   eq(getAuraRange(doc({ system: {} })), null, "missing description reads null");
+
+  // THE REGRESSION. Tags used to be deleted rather than replaced with a space, so two paragraphs
+  // fused into one string and `\d+` read straight across the break: this buff reported a 105 ft
+  // aura. It fails in the direction that hides itself — the aura only gets BIGGER, so the buff
+  // still reaches everyone it should, and nothing warns.
+  eq(getAuraRange(doc({ system: { description: { value: "<p>Aura Range: 10</p><p>5 rounds.</p>" } } })), 10,
+    "a following block starting with a digit does not extend the range");
+  eq(getAuraRange(doc({ system: { description: { value: "<p>Aura Range: 10;</p><p>5 rounds.</p>" } } })), 10,
+    "and the trailing ; that used to mask it still works");
+  eq(getAuraRange(doc({ system: { description: { value: "<p>Aura Range: 10; onlyothers</p>" } } })), 10,
+    "both directives on one line, semicolon-separated");
+  eq(getAuraRange(doc({ system: { description: { value: "<p>Aura Range: 1</p><p>0 rounds.</p>" } } })), 1,
+    "the digits either side of a break stay separate numbers");
 }
 
 console.log("\naura-buff — onlyothers marker");
@@ -60,6 +73,8 @@ console.log("\naura-buff — onlyothers marker");
   assert(!hasOnlyOthers(doc({ name: "Bless", system: { description: { value: "helps only others nearby" } } })),
     "the words 'only others' spaced apart are NOT the marker");
   assert(!hasOnlyOthers(doc({ name: "Bless", system: {} })), "absent is absent");
+  assert(!hasOnlyOthers(doc({ name: "Bless", system: { description: { value: "<p>only</p><p>others</p>" } } })),
+    "two blocks do not fuse into the marker");
 }
 
 console.log("\naura-buff — active state and flag accessors");
@@ -111,6 +126,16 @@ console.log("\naura-buff — stripping control syntax");
   eq(stripControlSyntax("<p>onlyothers</p><p>Real text.</p>"), "<p>Real text.</p>", "removes the marker and its block");
   eq(stripControlSyntax("<p>&nbsp;</p><p>Kept.</p>"), "<p>Kept.</p>", "collapses an already-empty &nbsp; block");
   eq(stripControlSyntax("<p>A <br/> B</p>"), "<p>A <br/> B</p>", "a block with real content survives its <br/>");
+  // The semicolon tables actually write. The strip used to stop at the digits, so a lone `<p>;</p>`
+  // rode along onto every copy handed out — as seen on a real granted copy in the live world.
+  eq(stripControlSyntax("<p>Aura Range: 30;</p><p>Kept.</p>"), "<p>Kept.</p>",
+    "a trailing ; leaves no orphan block");
+  eq(stripControlSyntax("<p>Aura Range: 10; onlyothers</p><p>Kept.</p>"), "<p>Kept.</p>",
+    "both directives on one line, separated by ;");
+  eq(stripControlSyntax("<p>onlyothers;</p><p>Kept.</p>"), "<p>Kept.</p>", "and on the marker alone");
+  eq(stripControlSyntax("<p>Bless; a prayer.</p>"), "<p>Bless; a prayer.</p>",
+    "a semicolon in ordinary prose is left alone");
+
   eq(stripControlSyntax(""), "", "empty string passes through");
   eq(stripControlSyntax(undefined), undefined, "non-string passes through untouched");
 }
