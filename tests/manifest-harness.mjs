@@ -6,7 +6,7 @@
 // registers its settings under.
 //
 // Run:  node tests/manifest-harness.mjs
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { FLAG_SCOPE } from "../scripts/aura-buff.js";
@@ -91,6 +91,29 @@ console.log("\nCompendium macro source");
     assert(d.command?.includes(`"${MODULE_ID}"`),
       `${d.name}: the macro calls this module by its real id`);
     assert(d.command?.includes("openPicker"), `${d.name}: the macro opens the picker`);
+  }
+}
+
+// Foundry loads scripts/main.js, which pulls in every other file. One that does not parse, or that
+// reaches for a global at import time, takes the whole module down at world load — one line in the
+// console and no buttons anywhere. picker.js and main.js are imported by no other harness (there is
+// no Dialog or DOM to import them into), so for those two this is the only automated check that
+// they are even syntactically valid.
+console.log("\nEvery shipped module loads");
+{
+  // Installed here rather than at the top because the static imports above deliberately run
+  // without globals — that they can is itself part of what this file asserts.
+  const { installFoundryMocks } = await import("./mock-foundry.mjs");
+  installFoundryMocks();
+
+  // Read from disk rather than listed, so a new file under scripts/ is covered the day it lands.
+  for (const file of readdirSync(path.join(ROOT, "scripts")).filter(f => f.endsWith(".js")).sort()) {
+    try {
+      await import(`../scripts/${file}`);
+      assert(true, `scripts/${file} imports`);
+    } catch (e) {
+      assert(false, `scripts/${file} imports (${e?.message ?? e})`);
+    }
   }
 }
 
