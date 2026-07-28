@@ -95,6 +95,19 @@ export function hasOnlyOthers(item) {
 export const UNTAGGED = "(untagged)";
 
 /**
+ * What that bucket is CALLED on screen, as opposed to what it is keyed by.
+ *
+ * The two have to differ. The sentinel keeps its parentheses and its lowercase precisely because
+ * `parseTag` cannot produce such a string, which is what guarantees a buff named `(UNTAGGED) Foo`
+ * gets its own chip instead of being swallowed by the no-tag bucket. But the chip row reads
+ * `CHAD STATS TAD (untagged)`, and the odd one out looks like a bug rather than a category.
+ */
+export const UNTAGGED_LABEL = "UNTAGGED";
+
+/** A tag as it should be displayed. Every render site goes through this; none prints the sentinel. */
+export const tagLabel = (tag) => (tag === UNTAGGED ? UNTAGGED_LABEL : tag);
+
+/**
  * The tag in a buff's name, or null. First match anywhere, NOT just leading: the README documents
  * the trailing form `Bless (BLESS)` and the live world uses the leading form `(CHAD) Buff #3`,
  * and both have to keep working.

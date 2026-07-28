@@ -14,8 +14,8 @@
 //     in.
 
 import {
-  FLAG_SCOPE, UNTAGGED, getAuraRange, groupBuffsForPicker, isBuffActive, parseTag,
-  sectionsToRender as tagSections,
+  FLAG_SCOPE, UNTAGGED, UNTAGGED_LABEL, getAuraRange, groupBuffsForPicker, isBuffActive, parseTag,
+  sectionsToRender as tagSections, tagLabel,
 } from "./aura-buff.js";
 import { bundlesForPicker } from "./bundles.js";
 import { describeUnresolved, unresolvedChanges } from "./derive.js";
@@ -264,18 +264,12 @@ export async function openPicker(hostToken = null) {
                 <button type="button" id="selectTargetBtn">Select Target</button>
                 <button type="button" id="removeTargetBtn">Remove Target</button>
               </div>
-
-              <div class="btnRow">
-                <button type="button" id="refreshLists">Refresh</button>
-                <button type="button" id="clearTargetsOnly">Clear Targets</button>
-              </div>
             </div>
 
             <div>
               <div class="sectionTitle" style="margin-bottom:6px;"><span>Selected Actors</span><span class="pill" id="selectedCount">0</span></div>
               <div id="selectedList" class="scroll"></div>
               <div class="btnRow">
-                <button type="button" id="clearManual">Clear Manual</button>
                 <button type="button" id="clearAllSelection">Clear All</button>
               </div>
             </div>
@@ -284,7 +278,6 @@ export async function openPicker(hostToken = null) {
               <div class="sectionTitle" style="margin-bottom:6px;"><span>Actors on Scene</span><span class="pill" id="sceneCount">0</span></div>
               <div id="sceneList" class="scroll"></div>
               <div class="btnRow">
-                <button type="button" id="refreshScene">Refresh</button>
                 <button type="button" id="addSceneToSelection">Add All</button>
               </div>
             </div>
@@ -362,11 +355,7 @@ export async function openPicker(hostToken = null) {
       let $buffSearch = html.find("#buffSearch");
       let $buffCount = html.find("#buffCount");
 
-      let $refreshLists = html.find("#refreshLists");
-      let $refreshScene = html.find("#refreshScene");
       let $addSceneToSelection = html.find("#addSceneToSelection");
-      let $clearManual = html.find("#clearManual");
-      let $clearTargetsOnly = html.find("#clearTargetsOnly");
       let $clearAllSelection = html.find("#clearAllSelection");
 
       let $saveStayBtn = html.find("#saveStayBtn");
@@ -470,7 +459,11 @@ export async function openPicker(hostToken = null) {
           }).join("");
           return `<div class="row sel" data-actorid="${id}"><span>${actorName(id)}</span><span class="badgeRow">${badges}</span></div>`;
         }).join("") || `<div class="muted">None selected.</div>`);
-        bindRowClicks($selectedList, (id) => { manualSelected.delete(id); });
+        // BOTH sets. A row click used to drop the actor from `manualSelected` alone, so an actor
+        // who arrived here by being targeted could not be removed by clicking the very row that
+        // lists them — the click silently did nothing and they stayed. This list shows the union,
+        // so clicking a row means "not this one", whichever set put them there.
+        bindRowClicks($selectedList, (id) => { manualSelected.delete(id); targetSelected.delete(id); });
       }
 
       function renderChips() {
@@ -480,8 +473,19 @@ export async function openPicker(hostToken = null) {
         $chipRow.html(chips.map(c => {
           const on = activeChips.has(c.tag);
           const badge = c.scheduled ? `<span class="chipDot" title="${c.scheduled} scheduled"></span>` : "";
-          return `<button type="button" class="chip ${on ? "on" : ""}" data-tag="${esc(c.tag)}">`
-            + `${esc(c.tag)} <span class="chipCount">${c.count}</span>${badge}</button>`;
+          // The chip is KEYED by the raw tag and LABELLED by tagLabel: `data-tag` has to round-trip
+          // back into activeChips, which holds sentinels, while the face of the button should not
+          // be the only lowercase thing in the row.
+          //
+          // The title says which of the two a chip is. They can coexist — a buff named
+          // `(UNTAGGED) Foo` earns a real tag chip of its own, sitting beside the no-tag bucket and
+          // reading the same — and the tooltip is what tells them apart without giving the common
+          // case a label nobody needed explained.
+          const what = c.tag === UNTAGGED
+            ? "Buffs with no (TAG) in their name"
+            : `Buffs tagged (${c.tag})`;
+          return `<button type="button" class="chip ${on ? "on" : ""}" data-tag="${esc(c.tag)}" title="${esc(what)}">`
+            + `${esc(tagLabel(c.tag))} <span class="chipCount">${c.count}</span>${badge}</button>`;
         }).join(""));
 
         $chipRow.find(".chip").off("click").on("click", (ev) => {
@@ -509,7 +513,7 @@ export async function openPicker(hostToken = null) {
           // implying there is nothing here.
           $togglePane.html(`<div class="muted">${activeChips.size
             ? `No buffs match the selected tags and search. Anything already scheduled would still be listed here.`
-            : `No tag is selected. Click a chip above — including <b>${esc(UNTAGGED)}</b> — to show its buffs.`
+            : `No tag is selected. Click a chip above — including <b>${esc(UNTAGGED_LABEL)}</b> — to show its buffs.`
           }</div>`);
           return;
         }
@@ -536,7 +540,7 @@ export async function openPicker(hostToken = null) {
           const note = sec.always
             ? `<span class="pill" title="Always shown, whatever the tags and search say">always shown</span>`
             : "";
-          return `<div class="buffSection"><div class="buffSectionTitle"><span>${esc(sec.title)}</span>${note}</div>${rows}</div>`;
+          return `<div class="buffSection"><div class="buffSectionTitle"><span>${esc(tagLabel(sec.title))}</span>${note}</div>${rows}</div>`;
         }).join("");
 
         // Bundles first. Their members are still listed individually in the sections below — the
@@ -625,11 +629,12 @@ export async function openPicker(hostToken = null) {
       });
 
       // other
-      $refreshLists.on("click", () => renderAll(true));
-      $refreshScene.on("click", () => renderAll(true));
       $addSceneToSelection.on("click", () => { for (let id of sceneActorIdsExcludingHost()) manualSelected.add(id); renderAll(true); });
-      $clearManual.on("click", () => { manualSelected.clear(); renderAll(true); });
-      $clearTargetsOnly.on("click", () => { targetSelected.clear(); renderAll(true); });
+      // The one bulk clear. There used to be a "Clear Manual" and a "Clear Targets" beside it,
+      // one per selection set — but the Selected Actors list shows the UNION and never says which
+      // set an actor came from, so neither button's effect could be predicted from the screen: an
+      // actor sitting in both sets stayed put and the click read as broken. Removing one actor is
+      // a row click; removing all of them is this.
       $clearAllSelection.on("click", () => { manualSelected.clear(); targetSelected.clear(); renderAll(true); });
       $actorSearch.on("input", () => renderAll(true));
       $buffSearch.on("input", () => { buffQuery = ($buffSearch.val() ?? "").toString(); renderAll(true); });

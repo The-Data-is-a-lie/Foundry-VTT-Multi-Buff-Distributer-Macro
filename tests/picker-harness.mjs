@@ -11,7 +11,8 @@
 // Run:  node tests/picker-harness.mjs
 import { Item } from "./mock-foundry.mjs";
 import {
-  UNTAGGED, buffNameMatchesTokenName, groupBuffsForPicker, parseTag, sectionsToRender,
+  UNTAGGED, UNTAGGED_LABEL, buffNameMatchesTokenName, groupBuffsForPicker, parseTag,
+  sectionsToRender, tagLabel,
 } from "../scripts/aura-buff.js";
 
 const SCOPE = "world";
@@ -154,6 +155,28 @@ console.log("\nUntagged is never preselected, even when it is all there is");
     "so nothing renders until that chip is clicked");
   assert(sectionsToRender(g, new Set([UNTAGGED]), "").flatMap(s2 => s2.buffs).length === 2,
     "and clicking it shows both buffs");
+}
+
+console.log("\nUNTAGGED: keyed by a sentinel, labelled like every other tag");
+{
+  // The sentinel and its label MUST stay different strings, and this is the assertion that says
+  // why. `parseTag` only ever yields bare all-caps, so `(untagged)` cannot be produced from a buff
+  // name and cannot collide. Renaming the constant to the label would put a buff called
+  // `(UNTAGGED) Foo` in the no-tag bucket — a buff hidden inside a category, which is the exact
+  // trapdoor the chip row exists to close.
+  assert(parseTag("(UNTAGGED) Foo") === "UNTAGGED", "a buff can legitimately be tagged UNTAGGED");
+  assert(parseTag("(UNTAGGED) Foo") !== UNTAGGED, "and that tag is NOT the no-tag sentinel");
+  assert(parseTag("Plain untagged buff") === null, "while a lowercase word in a name is not a tag at all");
+
+  assert(tagLabel(UNTAGGED) === UNTAGGED_LABEL, "the sentinel is displayed as UNTAGGED");
+  assert(tagLabel("CHAD") === "CHAD", "a real tag is displayed unchanged");
+  assert(tagLabel(parseTag("(UNTAGGED) Foo")) === UNTAGGED_LABEL,
+    "so the real tag and the bucket read identically on screen — they are told apart by key, not label");
+
+  const g = groupBuffsForPicker(actorWith(buff("Plain buff"), buff("(UNTAGGED) Foo")), { name: "Nobody" });
+  assert(g.chips.length === 2, `they get two separate chips (got ${g.chips.map(c => c.tag).join(", ")})`);
+  assert(sectionsToRender(g, new Set(["UNTAGGED"]), "").flatMap(s => s.buffs).map(b => b.name)
+    .join() === "(UNTAGGED) Foo", "and clicking the real tag's chip shows only its own buff");
 }
 
 console.log("\nsectionsToRender: chips filter, SCHEDULED is never its business");
