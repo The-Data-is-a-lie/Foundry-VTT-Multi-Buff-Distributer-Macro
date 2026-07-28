@@ -185,6 +185,77 @@ console.log("\nmarkSaved advances the on-disk baseline");
     "a removal AFTER the save is measured against the new baseline, not the original one");
 }
 
+console.log("\nsetForSelection — a direction the caller chooses");
+{
+  const a = buff("(A) One", ["a1"]);
+  const b = buff("(A) Two");
+  const s = createStaging([a, b]);
+
+  s.setForSelection(a.id, ["a1", "a2"], true);
+  assert(ids(s.stagedIds(a.id)) === "a1,a2", "on adds the whole selection, whatever was already there");
+  s.setForSelection(a.id, ["a1", "a2"], true);
+  assert(ids(s.stagedIds(a.id)) === "a1,a2", "and is idempotent — it sets, it does not flip");
+  s.setForSelection(a.id, ["a1"], false);
+  assert(ids(s.stagedIds(a.id)) === "a2", "off removes only the selection");
+  s.setForSelection("no-such-buff", ["a1"], true);
+  assert(s.stagedIds("no-such-buff").length === 0, "an unknown buff is ignored, not a throw");
+}
+
+console.log("\nselectedBundleState — one row over several buffs");
+{
+  const a = buff("(A) One", ["a1"]);
+  const b = buff("(A) Two", ["a1", "a2"]);
+  const c = buff("(A) Three");
+  const s = createStaging([a, b, c]);
+  const members = [a.id, b.id, c.id];
+
+  let st = s.selectedBundleState(members, ["a1"]);
+  assert(st.some === true && st.all === false, "partial when only some members carry the selection");
+  st = s.selectedBundleState([a.id, b.id], ["a1"]);
+  assert(st.all === true, "all when every member carries the whole selection");
+  st = s.selectedBundleState(members, ["zz"]);
+  assert(st.some === false && st.all === false, "nobody staged is neither some nor all");
+  st = s.selectedBundleState([], ["a1"]);
+  assert(st.all === false, "an empty bundle is never 'all' — otherwise it would render checked");
+  st = s.selectedBundleState(members, []);
+  assert(st.all === false, "an empty selection is never 'all', matching selectedBuffState");
+}
+
+console.log("\na bundle moves as a unit");
+{
+  // The reason setForSelection exists. These three start in DIFFERENT states, which is exactly
+  // what happens once a buff has been scheduled on its own or a member added later.
+  const a = buff("(A) One", ["a1"]);
+  const b = buff("(A) Two");
+  const c = buff("(A) Three", ["a1", "a9"]);
+  const s = createStaging([a, b, c]);
+  const members = [a.id, b.id, c.id];
+  const selection = ["a1"];
+
+  // What the picker's bundle checkbox does: decide once, then force.
+  const applyBundle = () => {
+    const { all } = s.selectedBundleState(members, selection);
+    for (const id of members) s.setForSelection(id, selection, !all);
+  };
+
+  applyBundle();
+  assert(members.every(id => s.isStaged(id, "a1")),
+    "one click converges every member ON, including the one that was already there");
+  assert(s.isStaged(c.id, "a9"), "and leaves recipients outside the selection alone");
+
+  applyBundle();
+  assert(members.every(id => !s.isStaged(id, "a1")), "a second click takes the whole bundle back OFF together");
+  assert(s.isStaged(c.id, "a9"), "still without touching anyone outside the selection");
+
+  // Back ON, which returns a and c to exactly what is on disk. Only b — the member that was
+  // never scheduled — actually differs, so a whole off/on cycle writes ONE document, not three.
+  applyBundle();
+  const d = s.diff();
+  assert(d.setSchedule.length === 1 && d.setSchedule[0].buffId === b.id,
+    `a bundle round-trip writes only the member that genuinely differs from disk (got ${d.setSchedule.length})`);
+  assert(d.unschedule.length === 0, "and takes nobody's granted copy back");
+}
+
 console.log("\narraysEqualAsSet");
 {
   assert(arraysEqualAsSet(["a", "b"], ["b", "a"]), "order does not matter");

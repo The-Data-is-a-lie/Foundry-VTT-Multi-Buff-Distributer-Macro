@@ -11,6 +11,7 @@
 // cleanupOrphans acts on can never disagree.
 
 import { eligibleOf, getAuraRange, hostBuffsOf, isBuffActive, linkOf, parseTag } from "./aura-buff.js";
+import { bundleByMemberId, groupSchedules } from "./bundles.js";
 import { allActors, allCopyHolders } from "./reconciler.js";
 import { applySchedule } from "./schedule-writes.js";
 
@@ -41,6 +42,11 @@ export function liveSchedules() {
 
   const schedules = [];
   for (const actor of allActors()) {
+    // Which bundle, if any, each buff belongs to. Read once per actor, and empty whenever
+    // pf1-buff-bundles is not installed — in which case every row carries `bundle: null` and the
+    // panel renders exactly as it did before bundles existed.
+    const bundleOf = bundleByMemberId(actor);
+
     // hostBuffsOf applies the same exclusions the picker's list does — a generated counter is not
     // a schedule, and a copy this actor received is somebody else's schedule seen from the far
     // end. Shared rather than re-checked here, so the panel and the picker can never disagree
@@ -59,6 +65,7 @@ export function liveSchedules() {
         active: isBuffActive(item),
         recipients: eligible.map(id => ({ id, name: game.actors.get(id)?.name ?? `(missing: ${id})` })),
         live: liveByKey.get(`${actor.id}|${item.name}`) ?? 0,
+        bundle: bundleOf.get(item.id) ?? null,
       });
     }
   }
@@ -124,19 +131,55 @@ export function openOverview() {
       return `<div class="pf1-buff-overview"><p class="muted">Nothing is being distributed right now.</p></div>`;
     }
 
-    const rows = schedules.map((s, i) => `
+    // Rows are addressed by their index in the flat, deterministically sorted list, so a click can
+    // recompute liveSchedules() and find the same rows. A unified bundle carries several.
+    const indexOf = new Map(schedules.map((s, i) => [s, i]));
+    const revokeBtn = (rows, title) =>
+      `<td class="num"><button type="button" class="revokeBtn" title="${esc(title)}"
+         data-idx="${rows.map(r => indexOf.get(r)).join(",")}">✕</button></td>`;
+
+    const buffRow = (s, note = "") => `
       <tr>
         <td>${esc(s.hostName)}</td>
         <td>
           ${esc(s.buffName)}
-          <div class="muted">${s.active ? "HOST ON" : "HOST OFF"}${s.tag ? ` • ${esc(s.tag)}` : ""}</div>
+          <div class="muted">${s.active ? "HOST ON" : "HOST OFF"}${s.tag ? ` • ${esc(s.tag)}` : ""}${note}</div>
         </td>
         <td class="num">${rangeText(s.range)}</td>
         <td class="num" title="${esc(s.recipients.map(r => r.name).join(", "))}">${s.recipients.length}</td>
         <td class="num" title="granted copies live right now">${s.live}</td>
-        <td class="num"><button type="button" class="revokeBtn" data-idx="${i}" title="Clear this schedule and remove its granted copies">✕</button></td>
+        ${revokeBtn([s], "Clear this schedule and remove its granted copies")}
       </tr>
-    `).join("");
+    `;
+
+    const rows = groupSchedules(schedules).map(g => {
+      if (g.kind === "single") return buffRow(g.rows[0]);
+
+      // A partial bundle is still NAMED on each row — you should be able to see that these buffs
+      // belong together — but it gets no group ✕, because its members do not currently share a
+      // schedule and one button cannot honestly represent them.
+      if (!g.unified) {
+        const note = ` • in ${esc(g.name)} (${g.rows.length} of ${g.size} scheduled)`;
+        return g.rows.map(s => buffRow(s, note)).join("");
+      }
+
+      const first = g.rows[0];
+      const ranges = [...new Set(g.rows.map(r => rangeText(r.range)))].join(", ");
+      return `
+        <tr>
+          <td>${esc(first.hostName)}</td>
+          <td>
+            ${esc(g.name)}
+            <div class="muted">bundle • ${g.rows.length} buff${g.rows.length === 1 ? "" : "s"}
+              • ${g.rows.filter(r => r.active).length} of ${g.rows.length} host-on</div>
+          </td>
+          <td class="num">${esc(ranges)}</td>
+          <td class="num" title="${esc(first.recipients.map(r => r.name).join(", "))}">${first.recipients.length}</td>
+          <td class="num" title="granted copies live right now">${g.rows.reduce((n, r) => n + r.live, 0)}</td>
+          ${revokeBtn(g.rows, `Clear all ${g.rows.length} schedules in this bundle and remove their granted copies`)}
+        </tr>
+      `;
+    }).join("");
 
     return `
       <div class="pf1-buff-overview">
@@ -163,13 +206,18 @@ export function openOverview() {
     render: (html) => {
       html.find(".revokeBtn").on("click", async (ev) => {
         ev.preventDefault();
-        const row = liveSchedules().schedules[Number(ev.currentTarget.dataset.idx)];
-        if (!row) return;
-        const rows = [row];
+        const all = liveSchedules().schedules;
+        const rows = String(ev.currentTarget.dataset.idx).split(",")
+          .map(i => all[Number(i)]).filter(Boolean);
+        if (!rows.length) return;
+
+        const what = rows.length === 1
+          ? `<b>${esc(rows[0].buffName)}</b>`
+          : `<b>${rows.length} buffs</b> (${esc(rows.map(r => r.buffName).join(", "))})`;
         const ok = await Dialog.confirm({
           title: "Revoke this distribution?",
-          content: `<p>Stop distributing <b>${esc(row.buffName)}</b> from <b>${esc(row.hostName)}</b> `
-            + `to ${row.recipients.length} character(s), and remove the copies they are holding?</p>`,
+          content: `<p>Stop distributing ${what} from <b>${esc(rows[0].hostName)}</b> `
+            + `to ${rows[0].recipients.length} character(s), and remove the copies they are holding?</p>`,
         });
         if (!ok) return;
         const btn = ev.currentTarget;
@@ -183,7 +231,8 @@ export function openOverview() {
             for (const err of errors) ui.notifications.error(describeRevokeError(err, rows));
             return;
           }
-          ui.notifications.info(`Revoked "${row.buffName}" from ${row.recipients.length} character(s).`);
+          const label = rows.length === 1 ? `"${rows[0].buffName}"` : `${rows.length} buffs`;
+          ui.notifications.info(`Revoked ${label} from ${rows[0].recipients.length} character(s).`);
           dlg.close();
           openOverview();
         } catch (e) {

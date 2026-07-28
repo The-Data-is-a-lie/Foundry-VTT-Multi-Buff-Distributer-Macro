@@ -64,6 +64,23 @@ export function createStaging(hostBuffs) {
         return { some, all };
     }
 
+    /**
+     * Put a whole selection on or off one buff, in a direction the CALLER decides. The one place a
+     * staged set is mutated.
+     *
+     * Separate from toggleForSelection because a bundle has to move as a unit: toggling each member
+     * would let each one pick its own direction from its own state, so a bundle whose members start
+     * out differently would scatter instead of converging. The bundle decides once, then sets.
+     */
+    function setForSelection(buffId, selectedIds, on) {
+        if (!itemById.has(buffId)) return;
+        const set = staged.get(buffId) ?? new Set();
+        for (const id of selectedIds) {
+            if (on) set.add(id); else set.delete(id);
+        }
+        staged.set(buffId, set);
+    }
+
     return {
         /** The actors staged on one buff. A copy, so callers cannot mutate the internal set. */
         stagedIds(buffId) { return [...(staged.get(buffId) ?? [])]; },
@@ -78,18 +95,29 @@ export function createStaging(hostBuffs) {
         selectedBuffState,
 
         /**
+         * The same tri-state for a bundle, over its distributable members. `all` only when EVERY
+         * member is fully staged on the selection, so a bundle that has gained a member since it
+         * was distributed reads as partial rather than done — which is exactly the signal that one
+         * more click is needed.
+         */
+        selectedBundleState(memberIds, selectedIds) {
+            const states = memberIds.map(id => selectedBuffState(id, selectedIds));
+            return {
+                some: states.some(s => s.some),
+                all: states.length > 0 && states.every(s => s.all),
+            };
+        },
+
+        setForSelection,
+
+        /**
          * Bulk on/off for a whole selection. "All staged" flips everyone off; anything else —
          * including a PARTIAL selection — flips everyone on, which is what makes an indeterminate
          * checkbox resolve to "on" when clicked.
          */
         toggleForSelection(buffId, selectedIds) {
-            if (!itemById.has(buffId)) return;
-            const set = staged.get(buffId) ?? new Set();
             const { all } = selectedBuffState(buffId, selectedIds);
-            for (const id of selectedIds) {
-                if (all) set.delete(id); else set.add(id);
-            }
-            staged.set(buffId, set);
+            setForSelection(buffId, selectedIds, !all);
         },
 
         /** "Remove Target": one actor, off every host buff. */

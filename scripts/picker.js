@@ -17,6 +17,7 @@ import {
   FLAG_SCOPE, UNTAGGED, getAuraRange, groupBuffsForPicker, isBuffActive, parseTag,
   sectionsToRender as tagSections,
 } from "./aura-buff.js";
+import { bundlesForPicker } from "./bundles.js";
 import { createStaging } from "./schedule-staging.js";
 import { applySchedule } from "./schedule-writes.js";
 
@@ -65,6 +66,33 @@ export async function openPicker(hostToken = null) {
   const activeChips = new Set(grouping.preselected);
   let buffQuery = "";
 
+  // Bundles from pf1-buff-bundles, if it is installed and this actor has any. A bundle is a way to
+  // pick several buffs at once and nothing more: assigning one writes the same schedule onto each
+  // member, and each member keeps radiating at its own `Aura Range:`. Members are ALSO listed
+  // individually below, so nothing can hide inside a bundle row.
+  const bundles = bundlesForPicker(hostActor);
+
+  // Chips are built from the BUFFS' tags, so a bundle tagged with something no buff carries would
+  // have no chip to switch on and could never be shown — a distributable thing you cannot reach,
+  // which is the one outcome this picker does not allow. Bundles therefore join the chip row on
+  // the same terms, and count towards it.
+  const chips = grouping.chips.map(c => ({ ...c }));
+  for (const b of bundles) {
+    const tag = b.tag ?? UNTAGGED;
+    const existing = chips.find(c => c.tag === tag);
+    if (existing) { existing.count += 1; continue; }
+    chips.push({ tag, count: 1, scheduled: 0 });
+    // A tag only a bundle carries starts ON. Untagged buffs are hidden by default because there
+    // is a long tail of them on every sheet; bundles are few and deliberately made, and a chip
+    // switched off would be the only clue that the bundle behind it exists.
+    if (tag !== UNTAGGED) activeChips.add(tag);
+  }
+  chips.sort((a, b) => {
+    if (a.tag === UNTAGGED) return 1;
+    if (b.tag === UNTAGGED) return -1;
+    return a.tag.localeCompare(b.tag);
+  });
+
   // All the staged-versus-on-disk arithmetic, and the only thing that decides which documents a
   // save writes. Lives in its own pure module so it can be tested without a Dialog.
   const staging = createStaging(hostBuffs);
@@ -93,6 +121,27 @@ export async function openPicker(hostToken = null) {
     let n = staging.stagedIds(buff.id).length;
     let toText = n ? ` • → ${n} recipient${n === 1 ? "" : "s"}` : "";
     return `${icon} ${activeText} • ${rangeText}${toText}`;
+  }
+
+  // A bundle has no range of its own — its members each keep theirs — so the row lists the
+  // distinct ones rather than inventing a single number. The rangeless are counted separately
+  // because they are the case that surprises: a member with no `Aura Range:` line skips the
+  // distance check entirely and reaches every scheduled character anywhere on the scene.
+  function bundleMeta(bundle) {
+    const parts = [`${bundle.total} buff${bundle.total === 1 ? "" : "s"}`];
+    const ranges = bundle.ranges.map(r => (r === 0 ? "∞" : `${r} ft`));
+    if (ranges.length) parts.push(ranges.join(", "));
+    if (bundle.rangeless) parts.push(`⚠ ${bundle.rangeless} with no range (scene-wide)`);
+    if (bundle.skipped.length) parts.push(`${bundle.skipped.length} cannot be distributed`);
+    return parts.join(" • ");
+  }
+
+  // Bundles obey the chips and the search box on exactly the same terms as buffs: the tag comes
+  // from the bundle's own name through parseTag, and an untagged bundle sits in the UNTAGGED chip.
+  function visibleBundles() {
+    const q = buffQuery.trim().toLowerCase();
+    return bundles.filter(b =>
+      activeChips.has(b.tag ?? UNTAGGED) && (!q || b.name.toLowerCase().includes(q)));
   }
 
   // selection sets
@@ -397,9 +446,10 @@ export async function openPicker(hostToken = null) {
       }
 
       function renderChips() {
-        $buffCount.text(`${grouping.total} buff${grouping.total === 1 ? "" : "s"}`);
-        if (!grouping.chips.length) { $chipRow.html(""); return; }
-        $chipRow.html(grouping.chips.map(c => {
+        $buffCount.text(`${grouping.total} buff${grouping.total === 1 ? "" : "s"}`
+          + (bundles.length ? ` • ${bundles.length} bundle${bundles.length === 1 ? "" : "s"}` : ""));
+        if (!chips.length) { $chipRow.html(""); return; }
+        $chipRow.html(chips.map(c => {
           const on = activeChips.has(c.tag);
           const badge = c.scheduled ? `<span class="chipDot" title="${c.scheduled} scheduled"></span>` : "";
           return `<button type="button" class="chip ${on ? "on" : ""}" data-tag="${esc(c.tag)}">`
@@ -416,6 +466,7 @@ export async function openPicker(hostToken = null) {
       function renderTogglePane() {
         const ids = effectiveSelectedIds();
         const sections = sectionsToRender();
+        const shownBundles = visibleBundles();
 
         if (!grouping.total) {
           // An empty state, not a closed dialog: the old picker warned and refused to open at
@@ -424,7 +475,7 @@ export async function openPicker(hostToken = null) {
             + `distributed. Add a buff to this actor, then reopen this window.</div>`);
           return;
         }
-        if (!sections.length) {
+        if (!sections.length && !shownBundles.length) {
           // Two different situations, and telling them apart is the whole point. No chip on is
           // what an untagged-only character opens to — say which chip to click rather than
           // implying there is nothing here.
@@ -460,7 +511,53 @@ export async function openPicker(hostToken = null) {
           return `<div class="buffSection"><div class="buffSectionTitle"><span>${esc(sec.title)}</span>${note}</div>${rows}</div>`;
         }).join("");
 
-        $togglePane.html(`${hint}<div class="toggleScroll">${body}</div>`);
+        // Bundles first. Their members are still listed individually in the sections below — the
+        // duplication is deliberate, because a buff that can only be reached through a bundle row
+        // is a buff that can be hidden, and that is the trapdoor this picker exists to close.
+        const bundleRows = shownBundles.map(b => {
+          const memberIds = b.members.map(m => m.id);
+          const { some, all } = staging.selectedBundleState(memberIds, ids);
+          return `
+            <label class="tog">
+              <input type="checkbox" class="bundleToggle" data-bundleid="${esc(b.id)}"
+                     ${all ? "checked" : ""} ${ids.length && memberIds.length ? "" : "disabled"}/>
+              <div style="flex:1;">
+                <div>${esc(b.name)}</div>
+                <div class="muted">${esc(bundleMeta(b))}${some && !all ? " • (partial)" : ""}</div>
+              </div>
+              ${b.tag ? `<span class="badge">${esc(b.tag)}</span>` : ""}
+            </label>
+          `;
+        }).join("");
+        const bundleSection = shownBundles.length
+          ? `<div class="buffSection"><div class="buffSectionTitle"><span>BUNDLES</span>`
+            + `<span class="pill" title="Assigning a bundle schedules every buff in it. Each one keeps its own aura range.">`
+            + `members also listed below</span></div>${bundleRows}</div>`
+          : "";
+
+        $togglePane.html(`${hint}<div class="toggleScroll">${bundleSection}${body}</div>`);
+
+        $togglePane.find(".bundleToggle").each((_, el) => {
+          const b = bundles.find(x => x.id === el.dataset.bundleid);
+          if (!b) return;
+          const { some, all } = staging.selectedBundleState(b.members.map(m => m.id), ids);
+          el.indeterminate = some && !all;
+        });
+
+        $togglePane.find(".bundleToggle").off("change").on("change", (ev) => {
+          const b = bundles.find(x => x.id === ev.currentTarget.dataset.bundleid);
+          if (!b) return;
+          const memberIds = b.members.map(m => m.id);
+          const selected = effectiveSelectedIds();
+          const state = snapUIState();
+          // The direction is decided ONCE for the whole bundle and then forced onto every member.
+          // Toggling members individually would let each pick its own direction from its own
+          // state, so a partial bundle would scatter instead of converging.
+          const { all } = staging.selectedBundleState(memberIds, selected);
+          for (const id of memberIds) staging.setForSelection(id, selected, !all);
+          setDirty(true);
+          renderAll(true, state);
+        });
 
         $togglePane.find(".multiToggle").each((_, el) => {
           let buffId = el.dataset.buffid;
