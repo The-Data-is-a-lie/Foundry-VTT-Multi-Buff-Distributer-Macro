@@ -6,7 +6,7 @@
 // Run:  node tests/unit-harness.mjs
 import { Item } from "./mock-foundry.mjs";
 import {
-  FLAG_SCOPE, counterOfId, eligibleOf, getAuraRange, hasOnlyOthers,
+  FLAG_SCOPE, counterOfId, eligibleOf, getAuraRange, hasOnlyOthers, hostBuffsOf,
   isBuffActive, isScheduled, linkOf, stripControlSyntax,
 } from "../scripts/aura-buff.js";
 import { counterData, grantData, resolveFormulas } from "../scripts/derive.js";
@@ -60,6 +60,29 @@ console.log("\naura-buff — active state and flag accessors");
   eq(linkOf(doc({ name: "X", system: {} })), null, "linkOf is null on an actor's own buff");
   eq(counterOfId(withFlags({ counterOf: "buff1" })), "buff1", "counterOfId reads the host buff id");
   eq(counterOfId(doc({ name: "X", system: {} })), null, "counterOfId is null on anything else");
+}
+
+console.log("\naura-buff — what can be distributed from an actor");
+{
+  // One definition, shared by the picker's list and the live-schedules panel. Both used to check
+  // this separately: miss an exclusion in the picker and a schedule becomes unrevokable, miss it
+  // in the panel and the backstop under-reports.
+  const own = doc({ _id: "b1", name: "(CHAD) Buff #3", system: {} });
+  const scheduled = doc({ _id: "b2", name: "(STATS) Test Buff", system: {}, flags: { [FLAG_SCOPE]: { eligibleActors: ["a1"] } } });
+  const counter = doc({ _id: "b3", name: "Bless (Host Counter)", system: {}, flags: { [FLAG_SCOPE]: { counterOf: "b1" } } });
+  const received = doc({ _id: "b4", name: "Bless", system: {}, flags: { [FLAG_SCOPE]: { link: { sourceActorId: "hostB" } } } });
+  const feat = new Item({ _id: "f1", name: "Power Attack", type: "feat", system: {} });
+  const actor = { items: [own, scheduled, counter, received, feat] };
+
+  eq(hostBuffsOf(actor).map(i => i.id ?? i._id), ["b1", "b2"],
+    "keeps the actor's own buffs, scheduled or not");
+  assert(!hostBuffsOf(actor).includes(counter),
+    "excludes an engine-generated Host Counter — distributing one would cancel the buff for everybody");
+  assert(!hostBuffsOf(actor).includes(received),
+    "excludes a copy this actor RECEIVED — it is somebody else's schedule, not theirs to share");
+  assert(!hostBuffsOf(actor).includes(feat), "excludes anything that is not a buff");
+  eq(hostBuffsOf({ items: [] }), [], "an actor with no items yields nothing");
+  eq(hostBuffsOf(undefined), [], "a missing actor yields nothing rather than throwing");
 }
 
 console.log("\naura-buff — stripping control syntax");

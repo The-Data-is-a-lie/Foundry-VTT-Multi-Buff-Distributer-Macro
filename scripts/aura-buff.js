@@ -131,7 +131,10 @@ export function buffNameMatchesTokenName(buffName, tokenName) {
 }
 
 /**
- * Everything the picker needs to draw its buff list, for one host.
+ * The buffs on this actor that can be distributed FROM it — the one definition of that, used by
+ * the picker's list and by the live-schedules panel alike. Written once because the two used to
+ * check it separately: miss a future exclusion in the picker and a schedule becomes unrevokable,
+ * miss it in the panel and the backstop under-reports.
  *
  * Two exclusions, and both are by FLAG rather than by name, because the engine writes those flags
  * itself and they cannot be wrong:
@@ -141,6 +144,20 @@ export function buffNameMatchesTokenName(buffName, tokenName) {
  *   link      — a copy this actor RECEIVED from someone else's aura. Not theirs to share, and
  *               newly necessary: a list that no longer filters by name would otherwise show every
  *               granted copy the character is currently holding.
+ */
+export function hostBuffsOf(actor) {
+    const out = [];
+    for (const item of (actor?.items ?? [])) {
+        if (item.type !== "buff") continue;
+        if (counterOfId(item)) continue;
+        if (linkOf(item)) continue;
+        out.push(item);
+    }
+    return out;
+}
+
+/**
+ * Everything the picker needs to draw its buff list, for one host.
  *
  * @returns {{chips: Array, groups: Array, scheduled: Array, preselected: Array, total: number}}
  *   `groups[0]` is the SCHEDULED group when anything is scheduled. It carries `always: true`,
@@ -148,13 +165,7 @@ export function buffNameMatchesTokenName(buffName, tokenName) {
  *   cannot see is a distribution you cannot revoke.
  */
 export function groupBuffsForPicker(actor, token) {
-    const candidates = [];
-    for (const item of (actor?.items ?? [])) {
-        if (item.type !== "buff") continue;
-        if (counterOfId(item)) continue;
-        if (linkOf(item)) continue;
-        candidates.push(item);
-    }
+    const candidates = hostBuffsOf(actor);
 
     const scheduled = candidates.filter(isScheduled);
 

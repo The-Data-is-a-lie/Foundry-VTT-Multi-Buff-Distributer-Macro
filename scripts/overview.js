@@ -10,7 +10,7 @@
 // allActors()/allCopyHolders() from the reconciler, so what the panel reports and what
 // cleanupOrphans acts on can never disagree.
 
-import { counterOfId, eligibleOf, getAuraRange, isBuffActive, linkOf, parseTag } from "./aura-buff.js";
+import { eligibleOf, getAuraRange, hostBuffsOf, isBuffActive, linkOf, parseTag } from "./aura-buff.js";
 import { allActors, allCopyHolders, request, scheduleChanged } from "./reconciler.js";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c =>
@@ -40,11 +40,11 @@ export function liveSchedules() {
 
   const schedules = [];
   for (const actor of allActors()) {
-    for (const item of actor.items) {
-      if (item.type !== "buff") continue;
-      // Same two flag exclusions the picker uses: a generated counter is not a schedule, and a
-      // copy this actor received is somebody else's schedule, seen from the far end.
-      if (counterOfId(item) || linkOf(item)) continue;
+    // hostBuffsOf applies the same exclusions the picker's list does — a generated counter is not
+    // a schedule, and a copy this actor received is somebody else's schedule seen from the far
+    // end. Shared rather than re-checked here, so the panel and the picker can never disagree
+    // about what counts as distributable.
+    for (const item of hostBuffsOf(actor)) {
       const eligible = eligibleOf(item);
       if (!eligible.length) continue;
 
