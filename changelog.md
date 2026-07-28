@@ -20,6 +20,25 @@ entries for the person using the module, not for the diff.
   distribution in the world on one screen — host, buff, range, who is scheduled, and how many
   copies are actually out there — with a revoke button per row. This is the backstop that makes
   "nothing can be distributed without being visible somewhere" true rather than merely intended.
+- **Buff bundles can be distributed as a unit.** If you also run *pf1-buff-bundles*, the picker
+  grows a **BUNDLES** section: tick one row and every buff in that bundle goes to the characters
+  you selected. Each member keeps its own `Aura Range:` — a bundle of a 5 ft aura, a 30 ft aura and
+  an unranged buff behaves exactly as those three buffs always did, and the row says so
+  (`3 buffs • 5 ft, 30 ft • ⚠ 1 with no range (scene-wide)`). Members are still listed
+  individually below, so nothing can hide inside a bundle. Bundles you have not created, and the
+  case where the bundles module is not installed at all, simply show nothing — no dependency, and
+  this module never changes what is in a bundle.
+- In the **live schedules** panel, a bundle that is fully distributed to one set of characters
+  appears as a single row you can revoke in one click. If its members have drifted apart — one of
+  them scheduled to somebody extra, or a member never distributed — they stay as separate rows
+  under the bundle's name, because a single ✕ there would revoke a schedule the bundle never made.
+- **A warning when a formula cannot be resolved.** If a change still references an `@path` this
+  host has no value for — a typo, or a path from a module that is no longer installed — the buff's
+  row in the picker says `⚠ 1 reference will use the recipient's stats`, and the live schedules
+  panel flags the row. Hover either to see exactly which path it is, which change it sits on, and
+  the nearest path that does exist: `mhp.formula: @abilties.wis.mod — did you mean
+  @abilities.wis.mod ?`. It never blocks a save; it just stops that being the one failure you
+  cannot see.
 - A public API on `game.modules.get("pf1-buff-distributor").api`, including `stats()`, which
   reports the engine's live session state: debounce and position map sizes, host count, whether a
   reconcile is queued, and whether this client is the one serving cross-character writes. Start
@@ -33,6 +52,37 @@ entries for the person using the module, not for the diff.
   schedules — including one distributed to eight characters, hidden purely because "counter"
   appeared in its name, with no way to revoke it. Anything with recipients is now listed in a
   **SCHEDULED** section that ignores the tag chips and the search box entirely.
+- **`@`-formulas now resolve against the host for real.** A granted copy is meant to carry the
+  host's numbers, and simple cases like `@abilities.wis.mod` always did. Anything more than that
+  did not, and failed in the worst possible way — the copy kept the `@path`, so PF1 computed it
+  from the **recipient's** stats and put a plausible wrong number on their sheet. Affected:
+  anything using `floor`, `ceil`, `min`, `max` and friends; anything mixing a die with a stat
+  (`1d6 + @abilities.wis.mod`); every path PF1 exposes to a roll but not on the raw actor
+  (`@classes.cleric.level`, `@attributes.hd.total`, `@level`); and `@item.*`, which needs the
+  buff's own roll data. All of them now work.
+  A formula is no longer required to reduce to a bare number — the host's values are substituted
+  in and the rest is left for PF1 to evaluate as it always would, so `1d6 + @abilities.wis.mod`
+  reaches the ally as `1d6 + 4` and still rolls.
+  **Copies already handed out keep their old numbers until re-granted:** run
+  `game.modules.get("pf1-buff-distributor").api.rebuildGrantedCopies()` when your table is ready
+  for the change, since it updates live sheets.
+- A change stored in a buff's **`value`** field is now resolved too. Only `formula` ever was, so an
+  `@path` written in `value` has always been computed against the recipient.
+- **One bad `@path` no longer drags a whole formula onto the recipient.** Substitution was
+  all-or-nothing per change: the host's values were filled in, and then the entire result was
+  discarded if any single reference had failed to resolve. So a change written
+  `@abilties.wis.mod + @attributes.hd.total + @skills.per.mod` — with one letter missing from
+  `abilities` — reached the ally completely unresolved, and PF1 computed **all three** terms from
+  *their* HD and *their* Perception. The number looked entirely reasonable on the sheet, and the
+  only way to catch it was to compare two character sheets by hand. Each reference is now resolved
+  on its own: everything the host can supply is baked in, and only the genuinely unresolvable path
+  is left standing (still never zeroed) — and now named, with a suggested spelling, in the picker
+  and the live schedules panel.
+- **Revoking from the live schedules panel now verifies the write**, the same way saving from the
+  picker has. It used to report `Revoked "X" from N character(s)` whenever nothing threw — so a
+  schedule that failed to clear (the buff renamed or deleted since the panel was opened, or another
+  client writing the same buff at the same moment) was announced as revoked while it was still
+  live. The panel now says what actually happened and stays open so you can try again.
 - Saving a schedule as a **player** now reports a real success or a real failure. It previously
   always claimed success — the check that the save had actually persisted only ran for GMs, and
   with no GM connected nothing happened at all while the picker still said "Save complete."
@@ -52,6 +102,11 @@ entries for the person using the module, not for the diff.
   existing choice is carried over automatically the first time a GM loads the world.
 - Buff data is untouched: the `(TAG)` convention, `Aura Range: N`, `onlyothers` and every stored
   schedule all keep working exactly as they are. There is no data migration.
+- The chip for buffs with no `(TAG)` is labelled **UNTAGGED**, matching the shape of every other
+  chip instead of sitting in the row as `(untagged)`.
+- **Clicking a name in *Selected Actors* now always removes it.** It only ever removed people you
+  had picked by hand, so someone added by targeting their token stayed on the list no matter how
+  many times you clicked them.
 
 ### Removed
 
@@ -60,5 +115,10 @@ entries for the person using the module, not for the diff.
   module duplicates every write. A GM is warned on load if either is still present; nothing is
   ever deleted for you.
 - The `notifyGM` socket action. It had no caller.
+- Four picker buttons. **Clear Manual** and **Clear Targets** cleared one selection list each, but
+  *Selected Actors* shows the two merged and never said which list a name came from — so anyone in
+  both stayed on screen and the button looked broken. **Clear All** does the job, and a row click
+  now removes one person. The two **Refresh** buttons ran the same single line as each other, and
+  the lists already redraw on every click and keystroke.
 - `Other/` — the stale `V2_*` copies of both scripts. They used different flag keys and were never
   the shipping version.

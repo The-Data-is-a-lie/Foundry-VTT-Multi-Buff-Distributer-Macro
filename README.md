@@ -35,6 +35,27 @@ The syntax is a naming and description convention, exactly as it was before.
 
 Nothing here is required. A buff with no tag and no range line is still perfectly distributable — the tag only decides which chip it sits under.
 
+### Formulas
+
+A granted copy carries the **host's** numbers, not the recipient's. `@abilities.wis.mod + @attributes.bab.total` on a Wis-18, BAB-+5 cleric arrives on every ally as `9`, whatever their own Wisdom and BAB are.
+
+The copy is made by **substituting the host's values into the formula**, not by computing a final number — PF1 evaluates the change on the recipient's sheet either way, so all that matters is that the host is no longer referenced. That means anything PF1 can evaluate works:
+
+| You write | The ally receives |
+|---|---|
+| `@abilities.wis.mod + @attributes.bab.total` | `9` |
+| `floor(@classes.cleric.level / 2)` | `3` |
+| `1d6 + @abilities.wis.mod` | `1d6 + 4` — still rolls, but the +4 is *yours* |
+| `@item.level` | resolved from the buff itself |
+
+Both a change's `formula` and its `value` are resolved, against the same roll data PF1 uses for a change — the item's, which includes everything the actor's has plus `@item`.
+
+Resolution is **per reference**, not per formula. `@abilities.wis.mod + @attributes.hd.total` in one change becomes `4 + 7`; if one of those two paths is a typo, the other is still baked in — a single bad reference cannot drag the rest of the formula back onto the recipient.
+
+**A path that cannot be resolved is left exactly as written**, rather than silently zeroed. That leftover is the one thing that still follows whoever holds the copy, so the picker marks the buff `⚠ 1 reference will use the recipient's stats` and the live schedules panel flags the row. Hover either to see which path it is, and the nearest real one — `@abilties.wis.mod — did you mean @abilities.wis.mod ?`. In practice it is a typo, or a path from a module that is no longer installed.
+
+Values are worked out **when the copy is created**. If the host's Wisdom changes afterwards, existing copies keep the old number until they are re-granted. Toggling the buff off and back on on the host's sheet does exactly that for one buff; `api.rebuildGrantedCopies()` does it for every copy in the world at once.
+
 ---
 
 ## Distributing
@@ -54,6 +75,20 @@ The buff list is grouped by tag, with the chip matching the host token switched 
 
 **Anything with recipients is always listed, in a `SCHEDULED` section at the top, regardless of chips or search.** The picker is the only per-host way to revoke a distribution, so it must never be able to hide one.
 
+### Bundles
+
+If [pf1-buff-bundles](https://github.com/The-Data-is-a-lie/pf1-buff-bundles) is also installed, the host's bundles appear in a **BUNDLES** section at the top of the list. Ticking one schedules **every buff in it** for the selected recipients, in a single save.
+
+```
+BUNDLES                                        members also listed below
+ ☑ (CHAD) Pre-Combat    3 buffs • 5 ft, 30 ft • ⚠ 1 with no range (scene-wide)
+```
+
+- **Each member keeps its own `Aura Range:`.** A bundle is a way to pick several buffs at once, not a range of its own — so the row lists the distinct ranges rather than inventing a single number, and calls out any member with no range line, because that one reaches the whole scene.
+- **Members are still listed individually below.** A buff you can only reach through a bundle row is a buff that can be hidden, so the duplication is deliberate.
+- **The bundle stores nothing.** The schedule lives on the member buffs, exactly as if you had ticked them one at a time. Add a buff to a bundle later and the row shows **partial** until you click it again — it is never written for you.
+- Bundles are tagged from their own name and use the same chips as buffs. Nothing here is required: with the bundles module absent, the section simply does not appear, and this module never edits a bundle.
+
 ---
 
 ## Seeing everything at once
@@ -68,6 +103,8 @@ HOST            BUFF                    RANGE   SCHEDULED   LIVE
 ```
 
 `SCHEDULED` is how many characters the buff is set to reach; `LIVE` is how many are actually holding a copy right now — a gap between them usually means the rest are out of range or the host buff is off. `✕` revokes the row: the schedule is cleared and the copies it handed out are removed.
+
+A bundle whose members are **all** distributed to **the same** characters appears as one row, and its `✕` revokes the whole thing. If the members have drifted apart — one scheduled to somebody extra, or one never distributed — they stay as separate rows labelled with the bundle's name, since a single button there would revoke a schedule the bundle never made.
 
 ---
 
@@ -124,7 +161,11 @@ scripts/
   aura-buff.js       how control data is encoded on a buff: the description syntax,
                      the flags, the tags. Pure — no game, no canvas
   derive.js          host buff -> granted copy / host counter. Pure
+  roll-eval.js       substituting the host's values into a formula, via PF1's own roll data
   gm-broker.js       request/response over module.pf1-buff-distributor
+  schedule-staging.js  staged-vs-on-disk arithmetic: what a save actually writes. Pure
+  schedule-writes.js   the one write sequence — set, verify the read-back, remove, reconcile
+  bundles.js         reading pf1-buff-bundles' actor flag. Pure, and optional at runtime
   picker.js          the recipient dialog
   overview.js        the live-schedules panel
 styles/picker.css    scoped under .pf1-buff-picker / .pf1-buff-overview
@@ -146,10 +187,14 @@ npm run test:perf # cost budgets, reported and gated
 | Harness | Asserts |
 |---|---|
 | `unit-harness.mjs` | `aura-buff.js` and `derive.js`, with no Foundry globals installed at all |
+| `formula-harness.mjs` | `@path` substitution: math functions, dice kept, `@item.*`, that the warning agrees with what was baked, and that nothing but Math is reachable |
+| `staging-harness.mjs` | what a save writes: only changed buffs, and a bundle moving as one unit |
+| `bundles-harness.mjs` | reading the bundles flag when it is absent, stale or corrupt, and when a bundle may be shown as a single row |
+| `schedule-writes-harness.mjs` | the write sequence against a fake transport: a throwing GM, a read-back that does not match, a partly-failed batch |
 | `broker-harness.mjs` | two simulated clients over a shared socket bus: acks, timeouts, no-GM, single-server election |
 | `picker-harness.mjs` | the list invariants — a scheduled buff is always shown; exclusion is by flag, never by name |
 | `aura-harness.mjs` | the engine end to end: duplication, `onlyothers`, range, hysteresis, unlinked tokens, orphans, lifecycle, migration, the overview |
-| `manifest-harness.mjs` | `module.json` against what is on disk and in the code |
+| `manifest-harness.mjs` | `module.json` against what is on disk and in the code, and that every file under `scripts/` actually imports |
 | `perf-harness.mjs` | 30 tokens × 100 buffs: writes, distance measurements, formula compiles, and that an idle tick's cost does **not** grow with the number of live buffs |
 
 ---
