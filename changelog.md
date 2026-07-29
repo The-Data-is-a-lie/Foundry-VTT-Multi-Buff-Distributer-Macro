@@ -6,6 +6,8 @@ entries for the person using the module, not for the diff.
 
 ## Unreleased
 
+## Version 1.0.0 (2026-07-29)
+
 ### Added
 
 - Packaged as a Foundry module (`pf1-buff-distributor`) instead of two script macros pasted into a
